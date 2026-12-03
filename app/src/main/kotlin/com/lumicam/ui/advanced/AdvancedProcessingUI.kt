@@ -110,7 +110,8 @@ fun HDRControlPanel(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                Box(\n                    modifier = Modifier
+                Box(
+                    modifier = Modifier
                         .fillMaxWidth()
                         .height(20.dp)
                         .clip(RoundedCornerShape(10.dp))
@@ -198,7 +199,7 @@ fun NightModeControlPanel(
             )
 
             Text(
-                text = "Night Mode\",
+                text = "Night Mode",
                 color = Color.White,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,

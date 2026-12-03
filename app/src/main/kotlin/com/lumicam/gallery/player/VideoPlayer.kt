@@ -181,14 +181,16 @@ class VideoPlayer(private val context: Context) {
         // Update position periodically
         mediaPlayer?.apply {
             val updateInterval = 100L  // Update every 100ms
-            kotlinx.coroutines.GlobalScope.launch(Dispatchers.Main) {
-                while (_playerState.value.isPlaying) {
-                    if (mediaPlayer?.isPlaying == true) {
-                        _playerState.value = _playerState.value.copy(
-                            currentPosition = mediaPlayer?.currentPosition?.toLong() ?: 0
-                        )
+            if (_playerState.value.isPlaying) {
+                kotlinx.coroutines.GlobalScope.launch(Dispatchers.Main) {
+                    while (_playerState.value.isPlaying) {
+                        if (mediaPlayer?.isPlaying == true) {
+                            _playerState.value = _playerState.value.copy(
+                                currentPosition = mediaPlayer?.currentPosition?.toLong() ?: 0
+                            )
+                        }
+                        kotlinx.coroutines.delay(updateInterval)
                     }
-                    kotlinx.coroutines.delay(updateInterval)
                 }
             }
         }

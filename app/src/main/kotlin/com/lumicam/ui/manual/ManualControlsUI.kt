@@ -125,7 +125,7 @@ fun ManualControlsPanel(
 
 @Composable
 fun ManualControlRow(
-    icon: androidx.compose.material.icons.Icons,
+    icon: androidx.compose.material.icons.ImageVector,
     label: String,
     value: String,
     onValueChange: (String) -> Unit = {},
