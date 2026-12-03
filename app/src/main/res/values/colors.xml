@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Primary Colors -->
+    <color name="primary">#FF1A1A1A</color>
+    <color name="primary_variant">#FF0D0D0D</color>
+    <color name="secondary">#FF2A2A2A</color>
+    
+    <!-- Glass/Translucent Colors -->
+    <color name="glass_light">#1AFFFFFF</color>
+    <color name="glass_dark">#1A000000</color>
+    <color name="glass_medium">#4D000000</color>
+    
+    <!-- Accent Colors -->
+    <color name="accent">#FF00D4FF</color>
+    <color name="accent_warm">#FFFF6B00</color>
+    <color name="accent_cool">#FF00B4D8</color>
+    
+    <!-- Functional Colors -->
+    <color name="surface">#FF1A1A1A</color>
+    <color name="error">#FFFF4444</color>
+    <color name="success">#FF00D084</color>
+    <color name="warning">#FFFF9500</color>
+    
+    <!-- Text Colors -->
+    <color name="text_primary">#FFFFFFFF</color>
+    <color name="text_secondary">#FFB3B3B3</color>
+    <color name="text_tertiary">#FF808080</color>
+</resources>

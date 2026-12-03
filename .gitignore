@@ -1,0 +1,41 @@
+# Gradle files
+.gradle/
+build/
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Local configuration file (sdk path, etc)
+local.properties
+
+# Log files
+*.log
+
+# Android Studio generated files
+.DS_Store
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+
+# node_modules (too large for git)
+node_modules/
+
+# Build outputs
+app/build/
+*.jks
+*.keystore
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Temporary files
+*.tmp
+*.bak
