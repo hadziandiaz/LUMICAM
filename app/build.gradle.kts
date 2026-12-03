@@ -76,9 +76,6 @@ dependencies {
     implementation("androidx.camera:camera-view:1.3.1")
     implementation("androidx.camera:camera-extensions:1.3.1")
 
-    // Camera2 (for advanced control)
-    implementation("androidx.camera:camera-camera2-interop:1.3.1")
-
     // MediaStore and File operations
     implementation("androidx.documentfile:documentfile:1.0.1")
 
