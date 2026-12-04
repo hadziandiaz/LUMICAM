@@ -40,6 +40,13 @@ import com.lumicam.camera.video.VideoFrameRate
 import com.lumicam.camera.video.VideoResolution
 import com.lumicam.processing.advanced.AIEnhancementProcessor
 import com.lumicam.processing.advanced.AIEnhancementSettings
+import com.lumicam.processing.advanced.NightModeProcessor
+import com.lumicam.processing.advanced.NightModeSettings
+import com.lumicam.processing.advanced.SmoothCamBokehStyle
+import com.lumicam.processing.advanced.SmoothCamCinematic
+import com.lumicam.processing.advanced.SmoothCamGlassMode
+import com.lumicam.processing.advanced.SmoothCamWatermark
+import com.lumicam.processing.advanced.SmoothCamWatermarkConfig
 import com.lumicam.processing.filters.CubeLut
 import com.lumicam.processing.filters.FilterEngine
 import com.lumicam.processing.filters.FilterLibrary
@@ -82,6 +89,7 @@ class CameraManager(private val context: Context) {
 
     private val filterEngine = FilterEngine()
     private val aiProcessor = AIEnhancementProcessor()
+    private val nightModeProcessor = NightModeProcessor()
     private var filter: FilterPreset = FilterLibrary.NATURAL
     private var filterIntensity = 1.0f
     private var lut: IntArray? = null
@@ -93,6 +101,17 @@ class CameraManager(private val context: Context) {
     private var stabilizationMode = StabilizationMode.OFF
     private var stabilizationStrength = 1.0f
     private val softEis = SmoothCamSoftEis(context.applicationContext)
+
+    private var smoothCamMode = SmoothCamMode.PHOTO
+    private var nightMode = false
+    private var portraitMode = false
+    private var cinematicMode = false
+    private var fNumber = 2.0f
+    private var edgeSoftness = SmoothCamCinematic.DEFAULT_EDGE_SOFTNESS
+    private var bokehStyle = SmoothCamBokehStyle.NORMAL
+    private var focusX = 0.5f
+    private var focusY = 0.45f
+    private var watermarkConfig = SmoothCamWatermarkConfig()
 
     private var currentRecording: Recording? = null
     private var isRecordingVideo = false
@@ -370,6 +389,25 @@ class CameraManager(private val context: Context) {
         aiSettings = settings
     }
 
+    fun setSmoothCamMode(mode: SmoothCamMode) {
+        smoothCamMode = mode
+        nightMode = mode == SmoothCamMode.NIGHT
+        portraitMode = mode == SmoothCamMode.PORTRAIT
+        cinematicMode = mode == SmoothCamMode.CINEMATIC || portraitMode
+        proMode = mode == SmoothCamMode.PRO || proMode
+        if (mode == SmoothCamMode.PRO) rebindSamePhotoMode()
+    }
+
+    fun setNightMode(enabled: Boolean) { nightMode = enabled }
+    fun setPortraitMode(enabled: Boolean) { portraitMode = enabled; cinematicMode = enabled || cinematicMode }
+    fun setCinematicMode(enabled: Boolean) { cinematicMode = enabled }
+    fun setFNumber(value: Float) { fNumber = value.coerceIn(SmoothCamCinematic.F_MIN, SmoothCamCinematic.F_MAX) }
+    fun setEdgeSoftness(value: Float) { edgeSoftness = value.coerceIn(0f, 1f) }
+    fun setBokehStyle(style: SmoothCamBokehStyle) { bokehStyle = style }
+    fun setCinematicFocus(x: Float, y: Float) { focusX = x.coerceIn(0f, 1f); focusY = y.coerceIn(0f, 1f) }
+    fun setWatermark(config: SmoothCamWatermarkConfig) { watermarkConfig = config }
+    fun getSmoothCamMode(): SmoothCamMode = smoothCamMode
+
     fun setStabilizationMode(mode: StabilizationMode) {
         stabilizationMode = mode
         applySoftEis()
@@ -571,7 +609,11 @@ class CameraManager(private val context: Context) {
             cubeLut != null ||
             smoothCamFilter != SmoothCamFilter.NONE ||
             fakeLog ||
-            aiSettings.enabled
+            aiSettings.enabled ||
+            nightMode ||
+            portraitMode ||
+            cinematicMode ||
+            watermarkConfig.enabled
     }
 
     private fun processCapturedFile(source: File): File {
@@ -598,6 +640,28 @@ class CameraManager(private val context: Context) {
 
         if (aiSettings.enabled) {
             result = aiProcessor.enhance(result, aiSettings)
+        }
+
+        if (nightMode) {
+            result = nightModeProcessor.processNightMode(
+                result,
+                NightModeSettings(enabled = true, brightness = 0.8f, noiseReduction = 0.7f, colorBoost = 0.6f, shadowDetail = 0.8f)
+            )
+        }
+
+        if (cinematicMode || portraitMode) {
+            result = SmoothCamCinematic.applyPortrait(
+                source = result,
+                focusX = focusX,
+                focusY = focusY,
+                fNumber = fNumber,
+                edgeSoftness = edgeSoftness,
+                bokehStyle = bokehStyle
+            )
+        }
+
+        if (watermarkConfig.enabled) {
+            result = SmoothCamWatermark.apply(result, watermarkConfig)
         }
 
         val output = File(context.getExternalFilesDir(null), "processed_${source.name}")

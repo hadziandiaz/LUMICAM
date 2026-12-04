@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumicam.camera.core.CameraManager
+import com.lumicam.camera.core.SmoothCamMode
 import com.lumicam.camera.manual.WhiteBalanceMode
 import com.lumicam.camera.video.VideoFrameRate
 import com.lumicam.camera.video.VideoGradingPresets
@@ -36,6 +37,8 @@ import com.lumicam.camera.video.VideoProfile
 import com.lumicam.camera.video.VideoProfileManager
 import com.lumicam.camera.video.VideoResolution
 import com.lumicam.processing.advanced.AIEnhancementSettings
+import com.lumicam.processing.advanced.SmoothCamBokehStyle
+import com.lumicam.processing.advanced.SmoothCamWatermarkConfig
 import com.lumicam.processing.filters.FilterLibrary
 import com.lumicam.processing.filters.FilterPreset
 import com.lumicam.processing.filters.SmoothCamFilter
@@ -60,6 +63,14 @@ fun FeatureControlsPanel(
     val context = LocalContext.current
     val profileManager = remember { VideoProfileManager() }
 
+    val smoothCamMode = remember { mutableStateOf(SmoothCamMode.PHOTO) }
+    val cinematicMode = remember { mutableStateOf(false) }
+    val portraitMode = remember { mutableStateOf(false) }
+    val nightMode = remember { mutableStateOf(false) }
+    val fNumber = remember { mutableStateOf(2.0f) }
+    val edgeSoftness = remember { mutableStateOf(0.55f) }
+    val bokehStyle = remember { mutableStateOf(SmoothCamBokehStyle.NORMAL) }
+    val watermarkEnabled = remember { mutableStateOf(false) }
     val proMode = remember { mutableStateOf(false) }
     val iso = remember { mutableStateOf(100) }
     val exposure = remember { mutableStateOf(0) }
@@ -125,6 +136,71 @@ fun FeatureControlsPanel(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 8.dp)
         )
+
+        // SmoothCam mode parity.
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            SmoothCamMode.values().forEach { mode ->
+                Button(
+                    onClick = {
+                        smoothCamMode.value = mode
+                        cameraManager.setSmoothCamMode(mode)
+                        nightMode.value = mode == SmoothCamMode.NIGHT
+                        portraitMode.value = mode == SmoothCamMode.PORTRAIT
+                        cinematicMode.value = mode == SmoothCamMode.CINEMATIC || mode == SmoothCamMode.PORTRAIT
+                        proMode.value = mode == SmoothCamMode.PRO || proMode.value
+                    },
+                    modifier = Modifier.padding(end = 4.dp)
+                ) { Text(mode.name, fontSize = 8.sp) }
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { nightMode.value = !nightMode.value; cameraManager.setNightMode(nightMode.value) }, modifier = Modifier.weight(1f)) {
+                Text(if (nightMode.value) "Night ON" else "Night", fontSize = 9.sp)
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Button(onClick = { portraitMode.value = !portraitMode.value; cameraManager.setPortraitMode(portraitMode.value) }, modifier = Modifier.weight(1f)) {
+                Text(if (portraitMode.value) "Portrait ON" else "Portrait", fontSize = 9.sp)
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Button(onClick = { cinematicMode.value = !cinematicMode.value; cameraManager.setCinematicMode(cinematicMode.value) }, modifier = Modifier.weight(1f)) {
+                Text(if (cinematicMode.value) "Cinematic ON" else "Cinematic", fontSize = 9.sp)
+            }
+        }
+
+        Text(text = "f/${"%.1f".format(fNumber.value)}", color = Color.White, fontSize = 11.sp)
+        androidx.compose.material3.Slider(
+            value = fNumber.value,
+            onValueChange = { fNumber.value = it; cameraManager.setFNumber(it) },
+            valueRange = 1.4f..16f,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Text(text = "Edge softness: ${(edgeSoftness.value * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
+        androidx.compose.material3.Slider(
+            value = edgeSoftness.value,
+            onValueChange = { edgeSoftness.value = it; cameraManager.setEdgeSoftness(it) },
+            valueRange = 0f..1f,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            SmoothCamBokehStyle.values().forEach { style ->
+                Button(onClick = { bokehStyle.value = style; cameraManager.setBokehStyle(style) }, modifier = Modifier.padding(end = 4.dp)) {
+                    Text(style.name, fontSize = 8.sp)
+                }
+            }
+        }
+
+        Button(
+            onClick = {
+                watermarkEnabled.value = !watermarkEnabled.value
+                cameraManager.setWatermark(SmoothCamWatermarkConfig(enabled = watermarkEnabled.value))
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text(if (watermarkEnabled.value) "Watermark ON" else "Watermark OFF") }
+
+        SectionSpacer()
 
         ProModePanel(
             isActive = proMode.value,
