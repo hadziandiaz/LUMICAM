@@ -1,6 +1,8 @@
 package com.lumicam.ui.diagnostics
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,6 +47,9 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
             isLoading.value = false
         }
     }
+
+    // Consume the hardware Back key while diagnostics is open so it returns to camera.
+    BackHandler(onBack = onBack)
 
     Box(
         modifier = Modifier
@@ -196,7 +201,8 @@ fun DiagnosticsPanel(
                         .padding(top = 12.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFF00D4FF))
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 8.dp)
+                        .clickable { onShowFullDiagnostics() },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
