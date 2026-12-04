@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Log
 import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -15,12 +16,17 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 class CameraManager(private val context: Context) {
+
+    companion object {
+        private const val TAG = "LUMICAM_CAMERA"
+    }
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
@@ -128,51 +134,65 @@ class CameraManager(private val context: Context) {
             SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
         }.jpg"
 
-        // Save into the public Pictures/LUMICAM folder so the system gallery sees it.
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            put(
-                MediaStore.MediaColumns.RELATIVE_PATH,
-                Environment.DIRECTORY_PICTURES + "/LUMICAM"
-            )
-        }
-
-        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val uri: Uri? = try {
-            context.contentResolver.insert(collection, values)
-        } catch (exc: Exception) {
-            null
-        }
-
-        if (uri == null) {
-            onPhotoError?.invoke("Could not create image file")
-            return
-        }
-
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(
-            context.contentResolver,
-            uri,
-            values
-        ).build()
+        // CameraX writes to an app-owned file first. Some MIUI builds reject a
+        // direct MediaStore output stream, so publishing is done separately.
+        val tempFile = File(context.getExternalFilesDir(null), name)
+        val outputOptions = ImageCapture.OutputFileOptions.Builder(tempFile).build()
 
         capture.takePicture(
             outputOptions,
             cameraExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    var publishedUri: Uri? = null
+                    try {
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                            put(
+                                MediaStore.MediaColumns.RELATIVE_PATH,
+                                Environment.DIRECTORY_PICTURES + "/LUMICAM"
+                            )
+                        }
+                        val collection =
+                            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                        val uri = context.contentResolver.insert(collection, values)
+
+                        if (uri == null) {
+                            Log.e(TAG, "MediaStore insert returned null")
+                        } else {
+                            val stream = context.contentResolver.openOutputStream(uri)
+                            if (stream == null) {
+                                Log.e(TAG, "MediaStore openOutputStream returned null for $uri")
+                            } else {
+                                stream.use { out ->
+                                    tempFile.inputStream().use { input -> input.copyTo(out) }
+                                }
+                                publishedUri = uri
+                            }
+                        }
+                    } catch (exc: Exception) {
+                        Log.e(TAG, "Failed to publish photo to gallery", exc)
+                    }
+
+                    if (publishedUri != null) {
+                        tempFile.delete()
+                    } else {
+                        Log.e(TAG, "Photo kept at ${tempFile.absolutePath}")
+                    }
+
                     // Callback arrives on a background thread; UI work must run on main.
                     mainExecutor.execute {
-                        onPhotoSaved?.invoke(uri, name)
+                        if (publishedUri != null) {
+                            onPhotoSaved?.invoke(publishedUri!!, name)
+                        } else {
+                            onPhotoError?.invoke("Saved locally; gallery insert failed")
+                        }
                     }
                 }
 
                 override fun onError(exc: ImageCaptureException) {
-                    try {
-                        context.contentResolver.delete(uri, null, null)
-                    } catch (_: Exception) {
-                        // Ignore cleanup failures.
-                    }
+                    Log.e(TAG, "Photo capture failed", exc)
                     mainExecutor.execute {
                         onPhotoError?.invoke("Photo capture failed: ${exc.message}")
                     }
