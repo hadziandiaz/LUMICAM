@@ -1,6 +1,9 @@
 package com.lumicam.ui.camera
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,12 +51,25 @@ fun CameraScreen() {
     val hasPermissions = remember { mutableStateOf(permissionManager.hasAllPermissions()) }
     val isFrontCamera = remember { mutableStateOf(false) }
     val currentZoom = remember { mutableStateOf(1.0f) }
+    val maxZoom = remember { mutableStateOf(10.0f) }
+    val lastPhotoUri = remember { mutableStateOf<Uri?>(null) }
     val showDiagnostics = remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         hasPermissions.value = permissionManager.hasAllPermissions()
+    }
+
+    LaunchedEffect(cameraManager) {
+        // CameraManager invokes these callbacks on the main thread.
+        cameraManager.setOnPhotoSaved { uri, name ->
+            lastPhotoUri.value = uri
+            Toast.makeText(context, "Photo saved: $name", Toast.LENGTH_SHORT).show()
+        }
+        cameraManager.setOnPhotoError { error ->
+            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -79,7 +95,7 @@ fun CameraScreen() {
                     PreviewView(ctx).apply {
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                         cameraManager.initializeCamera(lifecycleOwner, this) {
-                            Toast.makeText(ctx, "Camera ready", Toast.LENGTH_SHORT).show()
+                            maxZoom.value = cameraManager.getMaxZoomRatio().coerceAtLeast(1.0f)
                         }
                     }
                 },
@@ -106,11 +122,13 @@ fun CameraScreen() {
                 ZoomControl(
                     currentZoom = currentZoom.value,
                     minZoom = 1.0f,
-                    maxZoom = 10.0f,
+                    maxZoom = maxZoom.value,
                     onZoomChange = { newZoom ->
-                        currentZoom.value = newZoom
+                        val clamped = newZoom.coerceIn(1.0f, maxZoom.value)
+                        currentZoom.value = clamped
+                        cameraManager.setZoom(clamped)
                     },
-                    modifier = Modifier.size(width = 100.dp, height = 320.dp)
+                    modifier = Modifier.size(width = 100.dp, height = 300.dp)
                 )
             }
 
@@ -123,24 +141,37 @@ fun CameraScreen() {
                 GlassBottomPanel(
                     onCapture = {
                         cameraManager.takePicture()
-                        cameraManager.setOnPhotoSaved { file ->
-                            Toast.makeText(
-                                context,
-                                "Photo saved: ${file.name}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        cameraManager.setOnPhotoError { error ->
-                            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
-                        }
                     },
                     onSwitchCamera = {
                         cameraManager.switchCamera()
                         isFrontCamera.value = !isFrontCamera.value
+                        currentZoom.value = 1.0f
+                        cameraManager.setZoom(1.0f)
                     },
                     onGallery = {
-                        Toast.makeText(context, "Gallery - Coming soon", Toast.LENGTH_SHORT)
-                            .show()
+                        val uri = lastPhotoUri.value
+                        val intent = if (uri != null) {
+                            Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "image/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        } else {
+                            Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(
+                                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                    "image/*"
+                                )
+                            }
+                        }
+                        try {
+                            context.startActivity(intent)
+                        } catch (e: Exception) {
+                            Toast.makeText(
+                                context,
+                                "No gallery app found",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 )
             }

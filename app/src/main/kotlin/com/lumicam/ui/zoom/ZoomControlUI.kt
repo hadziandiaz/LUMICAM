@@ -1,15 +1,19 @@
 package com.lumicam.ui.zoom
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,8 +25,8 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,7 +35,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.absoluteValue
+
+private val Accent = Color(0xFF00D4FF)
 
 @Composable
 fun ZoomControl(
@@ -41,178 +46,161 @@ fun ZoomControl(
     onZoomChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val zoomPercentage = remember { mutableStateOf(0f) }
-    
-    // Calculate percentage
-    val range = maxZoom - minZoom
-    val current = currentZoom - minZoom
-    zoomPercentage.value = (current / range) * 100f
+    val safeMax = maxZoom.coerceAtLeast(minZoom + 0.01f)
+    val step = ((safeMax - minZoom) * 0.1f).coerceAtLeast(0.1f)
 
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(24.dp))
             .background(Color(0x4D000000))
-            .padding(16.dp),
+            .padding(horizontal = 10.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Zoom Display
         Text(
             text = "%.1fx".format(currentZoom),
             color = Color.White,
-            fontSize = 20.sp,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Bold
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Zoom Slider
-        ZoomSlider(
-            value = zoomPercentage.value,
-            onValueChange = { newPercentage ->
-                val range = maxZoom - minZoom
-                val newZoom = minZoom + (newPercentage / 100f) * range
-                onZoomChange(newZoom)
-            },
-            modifier = Modifier.fillMaxWidth()
+        VerticalZoomSlider(
+            value = currentZoom,
+            minZoom = minZoom,
+            maxZoom = safeMax,
+            onValueChange = onZoomChange,
+            modifier = Modifier
+                .weight(1f)
+                .width(44.dp)
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Zoom Buttons
+        // Presets
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Zoom Out Button
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x66FFFFFF))
-                    .clickable {
-                        val newZoom = (currentZoom - currentZoom * 0.1f).coerceIn(minZoom, maxZoom)
-                        onZoomChange(newZoom)
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Remove,
-                    contentDescription = "Zoom Out",
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            // Preset Buttons
-            val presets = listOf(1.0f, 2.0f, 5.0f)
-            presets.forEach { preset ->
-                if (preset <= maxZoom) {
+            listOf(1.0f, 2.0f, 5.0f).forEach { preset ->
+                if (preset <= safeMax) {
+                    val selected = kotlin.math.abs(currentZoom - preset) < 0.15f
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(26.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (kotlin.math.abs(currentZoom - preset) < 0.1f) {
-                                    Color(0xFF00D4FF)
-                                } else {
-                                    Color(0x66FFFFFF)
+                            .background(if (selected) Accent else Color(0x33FFFFFF))
+                            .pointerInput(preset, minZoom, safeMax) {
+                                detectTapGestures {
+                                    onZoomChange(preset.coerceIn(minZoom, safeMax))
                                 }
-                            )
-                            .clickable { onZoomChange(preset) },
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "${preset.toInt()}x",
-                            color = Color.White,
-                            fontSize = 12.sp,
+                            color = if (selected) Color.Black else Color.White,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    if (preset != presets.last()) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-            // Zoom In Button
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x66FFFFFF))
-                    .clickable {
-                        val newZoom = (currentZoom + currentZoom * 0.1f).coerceIn(minZoom, maxZoom)
-                        onZoomChange(newZoom)
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Zoom In",
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ZoomStepButton(Icons.Default.Remove, "Zoom Out") {
+                onZoomChange((currentZoom - step).coerceIn(minZoom, safeMax))
+            }
+            ZoomStepButton(Icons.Default.Add, "Zoom In") {
+                onZoomChange((currentZoom + step).coerceIn(minZoom, safeMax))
             }
         }
     }
 }
 
 @Composable
-fun ZoomSlider(
+private fun ZoomStepButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(Color(0x66FFFFFF))
+            .pointerInput(Unit) { detectTapGestures { onClick() } },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = Color.White,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+private fun VerticalZoomSlider(
     value: Float,
+    minZoom: Float,
+    maxZoom: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isDragging = remember { mutableStateOf(false) }
-    val dragOffset = remember { mutableStateOf(0f) }
+    val range = (maxZoom - minZoom).coerceAtLeast(0.01f)
+    val currentOnChange by rememberUpdatedState(onValueChange)
 
     BoxWithConstraints(
         modifier = modifier
-            .height(40.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(Color(0x33FFFFFF))
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { isDragging.value = true },
-                    onDragEnd = { isDragging.value = false },
-                    onDragCancel = { isDragging.value = false },
-                    onHorizontalDrag = { change, dragAmount ->
+            .pointerInput(minZoom, maxZoom) {
+                fun emit(positionY: Float) {
+                    val height = size.height.toFloat()
+                    if (height <= 0f) return
+                    val fraction = (1f - (positionY / height)).coerceIn(0f, 1f)
+                    currentOnChange(minZoom + fraction * range)
+                }
+
+                detectVerticalDragGestures(
+                    onDragStart = { offset -> emit(offset.y) },
+                    onVerticalDrag = { change, _ ->
                         change.consume()
-                        dragOffset.value += dragAmount
-                        
-                        // Calculate new value based on drag
-                        val percentage = ((dragOffset.value / size.width) * 100).coerceIn(0f, 100f)
-                        onValueChange(percentage)
+                        emit(change.position.y)
                     }
                 )
             },
-        contentAlignment = Alignment.CenterStart
+        contentAlignment = Alignment.BottomCenter
     ) {
-        // Progress fill
+        val fraction = ((value - minZoom) / range).coerceIn(0f, 1f)
+
         Box(
             modifier = Modifier
-                .fillMaxWidth(value / 100f)
-                .height(40.dp)
-                .background(
-                    color = Color(0xFF00D4FF),
-                    shape = RoundedCornerShape(12.dp)
-                )
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(fraction)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Accent)
         )
 
-        // Slider thumb
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .align(Alignment.BottomCenter)
+                .offset(y = -((maxHeight - 24.dp) * fraction))
+                .size(24.dp)
                 .clip(CircleShape)
                 .background(Color.White)
-                .align(Alignment.CenterStart)
-                .padding(start = (maxWidth - 32.dp) * (value / 100f))
+                .border(2.dp, Accent, CircleShape)
         )
     }
 }

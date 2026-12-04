@@ -177,7 +177,7 @@ fun DiagnosticsPanel(
                 )
             } else {
                 Text(
-                    text = "Cameras: $cameraCount",
+                    text = "Cameras: ${cameraCount.value}",
                     color = Color(0xFFE0E0E0),
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 8.dp)
