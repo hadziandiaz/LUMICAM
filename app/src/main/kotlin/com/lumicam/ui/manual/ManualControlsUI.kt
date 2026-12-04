@@ -14,7 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brightness4
-import androidx.compose.material.icons.filled.Focus
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Iso
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -98,7 +98,7 @@ fun ManualControlsPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Default.Focus,
+                imageVector = Icons.Default.CenterFocusStrong,
                 contentDescription = "Focus",
                 tint = Color.White,
                 modifier = Modifier.size(20.dp)
@@ -125,7 +125,7 @@ fun ManualControlsPanel(
 
 @Composable
 fun ManualControlRow(
-    icon: androidx.compose.material.icons.ImageVector,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     value: String,
     onValueChange: (String) -> Unit = {},

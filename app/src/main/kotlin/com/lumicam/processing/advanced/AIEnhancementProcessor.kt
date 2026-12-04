@@ -336,9 +336,9 @@ class AIEnhancementProcessor {
             val lum = 0.299f * r + 0.587f * g + 0.114f * b
             val range = maxLum - minLum
             val normalized = if (range > 0) (lum - minLum / 255f) / (range / 255f) else lum
-            val compressed = normalized * (1f - strength) + lum * strength
+            val compressedLum = normalized * (1f - strength) + lum * strength
 
-            val factor = compressed / maxOf(0.01f, lum)
+            val factor = compressedLum / maxOf(0.01f, lum)
             val rComp = (r * factor).coerceIn(0f, 1f)
             val gComp = (g * factor).coerceIn(0f, 1f)
             val bComp = (b * factor).coerceIn(0f, 1f)
@@ -466,6 +466,6 @@ class IntelligentAutoMode {
      * Get scene analysis for UI
      */
     fun analyzeScene(image: Bitmap): SceneAnalysis {
-        return aiProcessor.detectScene(image)
+        return detectScene(image)
     }
 }

@@ -24,9 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lumicam.camera.core.CameraManager
 import com.lumicam.camera.permissions.CameraPermissionManager
 import com.lumicam.ui.diagnostics.DiagnosticsPanel
@@ -182,7 +182,6 @@ fun GlassTopPanel(
             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
             modifier = Modifier
                 .align(Alignment.Center)
-                .weight(1f)
         )
 
         Icon(

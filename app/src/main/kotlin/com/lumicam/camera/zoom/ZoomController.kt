@@ -13,8 +13,8 @@ class ZoomController(private val cameraControl: CameraControl, private val zoomS
     private var maxZoom = 1.0f
 
     init {
-        minZoom = zoomState.minZoom
-        maxZoom = zoomState.maxZoom
+        minZoom = zoomState.minZoomRatio
+        maxZoom = zoomState.maxZoomRatio
         currentZoom = zoomState.zoomRatio
     }
 

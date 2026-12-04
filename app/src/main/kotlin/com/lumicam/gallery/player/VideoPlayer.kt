@@ -5,6 +5,8 @@ import android.media.MediaPlayer
 import android.net.Uri
 import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -40,7 +42,7 @@ class VideoPlayer(private val context: Context) {
      * Prepare video for playback
      */
     suspend fun prepareVideo(uri: Uri): Boolean = withContext(Dispatchers.IO) {
-        return try {
+        return@withContext try {
             releasePlayer()
 
             mediaPlayer = MediaPlayer().apply {
@@ -327,7 +329,7 @@ class SubtitleManager {
      * Load subtitles from file
      */
     suspend fun loadSubtitles(filePath: String): Boolean = withContext(Dispatchers.IO) {
-        return try {
+        return@withContext try {
             // Parse SRT format subtitles
             val file = java.io.File(filePath)
             if (!file.exists()) return@withContext false

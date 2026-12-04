@@ -16,7 +16,8 @@ import java.io.File
 
 class ThumbnailGenerator(
     private val contentResolver: ContentResolver,
-    private val imageLoader: ImageLoader
+    private val imageLoader: ImageLoader,
+    private val context: android.content.Context
 ) {
 
     /**
@@ -81,7 +82,7 @@ class ThumbnailGenerator(
     private suspend fun loadAndScaleBitmap(uri: Uri, size: Int): Bitmap? {
         return withContext(Dispatchers.IO) {
             try {
-                val request = ImageRequest.Builder(imageLoader.context)
+                val request = ImageRequest.Builder(context)
                     .data(uri)
                     .size(size)
                     .build()
@@ -97,7 +98,7 @@ class ThumbnailGenerator(
     private fun extractVideoFrame(uri: Uri, size: Int): Bitmap? {
         return try {
             val retriever = MediaMetadataRetriever()
-            retriever.setDataSource(imageLoader.context, uri)
+            retriever.setDataSource(context, uri)
 
             val bitmap = retriever.getFrameAtTime(
                 1000000,  // 1 second

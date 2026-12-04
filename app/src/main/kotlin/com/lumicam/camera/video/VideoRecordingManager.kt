@@ -32,7 +32,7 @@ enum class VideoFrameRate(val fps: Int, val label: String) {
 
 data class VideoCaptureSetting(
     val resolution: VideoResolution = VideoResolution.FHD_1080,
-    val frameRate: VideoFrameRate = VideoFrameRate.30,
+    val frameRate: VideoFrameRate = VideoFrameRate.FPS_30,
     val enableAudio: Boolean = true,
     val audioSource: Int = MediaRecorder.AudioSource.MIC,
     val videoBitrate: Int = 10000000,  // 10 Mbps

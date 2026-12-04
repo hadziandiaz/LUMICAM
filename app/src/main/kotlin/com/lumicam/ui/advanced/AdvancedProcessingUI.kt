@@ -15,7 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brightness2
-import androidx.compose.material.icons.filled.Hdr
+import androidx.compose.material.icons.filled.HdrOn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,7 +48,7 @@ fun HDRControlPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Default.Hdr,
+                imageVector = Icons.Default.HdrOn,
                 contentDescription = "HDR",
                 tint = Color.White,
                 modifier = Modifier.size(16.dp)

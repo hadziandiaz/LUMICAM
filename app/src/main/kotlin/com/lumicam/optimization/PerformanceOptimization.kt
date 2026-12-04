@@ -3,6 +3,10 @@ package com.lumicam.optimization
 import android.app.Application
 import android.os.Debug
 import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.system.measureTimeMillis
@@ -39,7 +43,7 @@ class PerformanceMonitor(private val application: Application) {
         val freeMemory = runtime.freeMemory() / 1048576L
         val usedMemory = totalMemory - freeMemory
 
-        val nativeHeap = Debug.getNativeHeap().sumOf { it.size_in_bytes } / 1048576L
+        val nativeHeap = Debug.getNativeHeapAllocatedSize() / 1048576L
         val javaHeap = (totalMemory - freeMemory)
 
         val metrics = PerformanceMetrics(

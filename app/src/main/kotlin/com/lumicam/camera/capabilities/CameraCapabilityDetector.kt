@@ -66,8 +66,8 @@ class CameraCapabilityDetector(private val context: Context) {
         val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         val hasRaw = capabilities.contains(2) // CAPABILITY_RAW
 
-        val opticalStab = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: booleanArrayOf()
-        val opticalStabilization = opticalStab.any { it }
+        val opticalStab = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: intArrayOf()
+        val opticalStabilization = opticalStab.any { it != 0 }
 
         val videoStabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: intArrayOf()
         val videoStabilization = videoStabModes.isNotEmpty() && videoStabModes.any { it != 0 }

@@ -9,7 +9,7 @@ import kotlin.math.min
 data class ManualControlLimits(
     val isoRange: IntRange,
     val exposureRange: IntRange,  // EV (exposure value) in units of 1/100 EV
-    val focusRange: FloatRange
+    val focusRange: ClosedFloatingPointRange<Float>
 )
 
 data class ManualControlState(
@@ -83,9 +83,11 @@ class ManualControlsManager(
         
         // Convert from 1/100 EV to rational steps (usually 1/3 EV)
         val step = exposureState.exposureCompensationStep
-        val steps = (constrainedEV / 100f / step).toInt()
+        val stepFloat = step.toFloat()
+        val steps = (constrainedEV / 100f / stepFloat).toInt()
         
-        return cameraControl.setExposureCompensationIndex(steps)
+        @Suppress("UNCHECKED_CAST")
+        return cameraControl.setExposureCompensationIndex(steps) as ListenableFuture<Void>
     }
 
     /**
@@ -120,12 +122,13 @@ class ManualControlsManager(
      */
     fun enableAutoFocus(): ListenableFuture<Void> {
         currentState = currentState.copy(isAutoFocus = true, focusDistance = 0f)
+        @Suppress("UNCHECKED_CAST")
         return cameraControl.startFocusAndMetering(
             androidx.camera.core.FocusMeteringAction.Builder(
                 androidx.camera.core.SurfaceOrientedMeteringPointFactory(1f, 1f)
                     .createPoint(0.5f, 0.5f)
             ).build()
-        )
+        ) as ListenableFuture<Void>
     }
 
     /**
@@ -159,7 +162,7 @@ class ManualControlsManager(
     /**
      * Get focus range
      */
-    fun getFocusRange(): FloatRange = limits.focusRange
+    fun getFocusRange(): ClosedFloatingPointRange<Float> = limits.focusRange
 
     /**
      * Get complete manual control state

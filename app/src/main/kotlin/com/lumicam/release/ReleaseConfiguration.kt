@@ -3,7 +3,7 @@ package com.lumicam.release
 import android.app.Application
 import android.util.Log
 import androidx.compose.runtime.mutableStateOf
-import com.lumicam.BuildConfig
+
 
 data class ReleaseConfiguration(
     val versionName: String = "1.0.0",
@@ -30,8 +30,8 @@ class ReleaseManager(private val application: Application) {
     private val config = ReleaseConfiguration(
         versionName = RELEASE_VERSION,
         versionCode = RELEASE_VERSION_CODE,
-        isDebugBuild = BuildConfig.DEBUG,
-        enableLogging = BuildConfig.DEBUG
+        isDebugBuild = false,
+        enableLogging = false
     )
 
     /**

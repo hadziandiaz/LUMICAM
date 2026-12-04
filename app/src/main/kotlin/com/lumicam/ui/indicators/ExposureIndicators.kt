@@ -332,7 +332,6 @@ fun MetricBox(
 ) {
     Column(
         modifier = modifier
-            .weight(1f)
             .clip(RoundedCornerShape(8.dp))
             .background(Color(0x33FFFFFF))
             .padding(8.dp),

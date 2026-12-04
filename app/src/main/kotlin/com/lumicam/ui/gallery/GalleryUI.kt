@@ -378,7 +378,7 @@ fun MediaActionBar(
 
 @Composable
 fun ActionButton(
-    icon: androidx.compose.material.icons.Icons,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     onClick: () -> Unit = {},
     isDestructive: Boolean = false,

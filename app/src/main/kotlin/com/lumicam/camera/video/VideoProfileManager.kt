@@ -92,7 +92,8 @@ class VideoProfileManager {
             
             // Log curve: compressed shadows, expanded highlights
             val logValue = if (normalized > 0) {
-                (Math.log(normalized + 0.047f) / Math.log(1.047f)) * 0.9f + 0.1f
+                val logResult = kotlin.math.ln((normalized + 0.047f).toDouble()) / kotlin.math.ln(1.047)
+                (logResult.toFloat() * 0.9f) + 0.1f
             } else {
                 0f
             }

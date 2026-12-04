@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -170,7 +171,7 @@ fun ZoomSlider(
     val isDragging = remember { mutableStateOf(false) }
     val dragOffset = remember { mutableStateOf(0f) }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .height(40.dp)
             .fillMaxWidth()
@@ -211,7 +212,7 @@ fun ZoomSlider(
                 .clip(CircleShape)
                 .background(Color.White)
                 .align(Alignment.CenterStart)
-                .padding(start = (value / 100f) * (this@Box.maxWidth - 32.dp))
+                .padding(start = (value / 100f) * (maxWidth - 32.dp))
         )
     }
 }
