@@ -160,9 +160,9 @@ fun StabilizationInfo(
 ) {
     val infoText = when (mode) {
         StabilizationMode.OFF -> "Stabilization disabled. Video will show camera shake."
-        StabilizationMode.SOFTWARE -> "Software stabilization reduces jitter and micro-movements. Slight cropping may occur."
+        StabilizationMode.SOFTWARE -> "Sensor-guided software preview stabilization + inscribed crop. Recorded video needs hardware EIS for full output stabilization."
         StabilizationMode.HARDWARE -> "Hardware stabilization (OIS/EIS) if available. Best for smooth video without cropping."
-        StabilizationMode.HYBRID -> "Combines hardware and software stabilization for maximum smoothness."
+        StabilizationMode.HYBRID -> "Hardware EIS + sensor-guided software preview stabilization."
     }
 
     Box(

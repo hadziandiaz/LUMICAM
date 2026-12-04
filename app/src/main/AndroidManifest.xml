@@ -7,6 +7,9 @@
     
     <!-- Audio recording for video -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- High-rate gyroscope for software EIS -->
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     
     <!-- Storage permissions for saving photos and videos -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />

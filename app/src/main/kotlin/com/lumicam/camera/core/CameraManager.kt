@@ -46,6 +46,7 @@ import com.lumicam.processing.filters.FilterLibrary
 import com.lumicam.processing.filters.FilterPreset
 import com.lumicam.processing.filters.SmoothCamFilter
 import com.lumicam.processing.filters.SmoothCamFilters
+import com.lumicam.processing.stabilization.SmoothCamSoftEis
 import com.lumicam.processing.stabilization.StabilizationMode
 import java.io.File
 import java.io.FileOutputStream
@@ -91,6 +92,7 @@ class CameraManager(private val context: Context) {
     private var aiSettings = AIEnhancementSettings()
     private var stabilizationMode = StabilizationMode.OFF
     private var stabilizationStrength = 1.0f
+    private val softEis = SmoothCamSoftEis(context.applicationContext)
 
     private var currentRecording: Recording? = null
     private var isRecordingVideo = false
@@ -112,6 +114,7 @@ class CameraManager(private val context: Context) {
     ) {
         lastLifecycleOwner = lifecycleOwner
         lastPreviewView = previewView
+        softEis.setPreviewView(previewView)
         onCameraReady = onReady
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
 
@@ -141,6 +144,8 @@ class CameraManager(private val context: Context) {
             .also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
+        softEis.setFrontCamera(isFrontCameraActive())
+        applySoftEis()
 
         val captureBuilder = ImageCapture.Builder()
             .setTargetAspectRatio(AspectRatio.RATIO_16_9)
@@ -193,6 +198,8 @@ class CameraManager(private val context: Context) {
         val preview = previewBuilder
             .build()
             .also { it.setSurfaceProvider(previewView.surfaceProvider) }
+        softEis.setFrontCamera(isFrontCameraActive())
+        applySoftEis()
 
         val recorder = Recorder.Builder()
             .setQualitySelector(
@@ -240,11 +247,18 @@ class CameraManager(private val context: Context) {
 
     private fun stabilizationCaptureRequestValue(): Int {
         return when (stabilizationMode) {
-            StabilizationMode.OFF -> CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-            StabilizationMode.SOFTWARE,
+            StabilizationMode.OFF,
+            StabilizationMode.SOFTWARE -> CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
             StabilizationMode.HARDWARE,
             StabilizationMode.HYBRID -> CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
         }
+    }
+
+    private fun applySoftEis() {
+        val software = stabilizationMode == StabilizationMode.SOFTWARE ||
+            stabilizationMode == StabilizationMode.HYBRID
+        softEis.setStrength(stabilizationStrength)
+        softEis.setStabilizationEnabled(software)
     }
 
     private fun applyProCaptureRequestOptions(capture: ImageCapture.Builder) {
@@ -291,6 +305,8 @@ class CameraManager(private val context: Context) {
 
         val owner = lastLifecycleOwner ?: return
         val previewView = lastPreviewView ?: return
+        softEis.reset()
+        softEis.setFrontCamera(isFrontCameraActive())
         bindCameraPreview(owner, previewView)
         onCameraReady?.invoke()
     }
@@ -356,12 +372,22 @@ class CameraManager(private val context: Context) {
 
     fun setStabilizationMode(mode: StabilizationMode) {
         stabilizationMode = mode
+        applySoftEis()
         if (videoCapture != null || isRecordingVideo) rebindVideoMode() else rebindSamePhotoMode()
     }
 
     fun setStabilizationStrength(strength: Float) {
         stabilizationStrength = strength.coerceIn(0f, 1f)
+        softEis.setStrength(stabilizationStrength)
     }
+
+    fun setHorizonMode(mode: Int) {
+        softEis.setHorizonMode(mode)
+    }
+
+    fun getStabilizationStatus(): String = softEis.status()
+
+    fun getMotionLevel(): Float = softEis.getMotionLevel()
 
     fun setProMode(enabled: Boolean) {
         proMode = enabled
@@ -748,6 +774,7 @@ class CameraManager(private val context: Context) {
 
     fun shutdown() {
         stopVideoRecording()
+        softEis.stop()
         cameraExecutor.shutdown()
     }
 

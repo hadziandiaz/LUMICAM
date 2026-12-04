@@ -82,6 +82,7 @@ fun FeatureControlsPanel(
 
     val stabilizationMode = remember { mutableStateOf(StabilizationMode.OFF) }
     val stabilizationStrength = remember { mutableStateOf(1.0f) }
+    val horizonMode = remember { mutableStateOf(0) }
 
     val videoResolution = remember { mutableStateOf(VideoResolution.FHD_1080) }
     val videoFrameRate = remember { mutableStateOf(VideoFrameRate.FPS_30) }
@@ -322,6 +323,34 @@ fun FeatureControlsPanel(
                 cameraManager.setStabilizationStrength(it)
             },
             modifier = Modifier.fillMaxWidth()
+        )
+
+        SectionSpacer()
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            listOf(0 to "Horizon Off", 1 to "Level ±45", 2 to "360° Lock").forEach { (value, label) ->
+                Button(
+                    onClick = {
+                        horizonMode.value = value
+                        cameraManager.setHorizonMode(value)
+                    },
+                    modifier = Modifier.weight(1f).padding(end = 4.dp)
+                ) { Text(label, fontSize = 8.sp) }
+            }
+        }
+
+        SectionSpacer()
+
+        com.lumicam.ui.stabilization.MotionIndicator(
+            motionLevel = cameraManager.getMotionLevel().coerceIn(0f, 1f),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Text(
+            text = cameraManager.getStabilizationStatus(),
+            color = Color.White,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(top = 4.dp)
         )
 
         SectionSpacer()
