@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Brightness4
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Iso
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -59,21 +60,24 @@ fun ManualControlsPanel(
         )
 
         // ISO Control
-        ManualControlRow(
-            icon = Icons.Default.Iso,
-            label = "ISO",
-            value = "$iso",
-            onValueChange = { onISOChange(it.toIntOrNull() ?: iso) }
+        Text(text = "ISO: $iso", color = Color.White, fontSize = 14.sp)
+        Slider(
+            value = iso.toFloat().coerceIn(50f, 3200f),
+            onValueChange = { onISOChange(it.toInt()) },
+            valueRange = 50f..3200f,
+            modifier = Modifier.fillMaxWidth()
         )
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Exposure Compensation
-        ManualControlRow(
-            icon = Icons.Default.Brightness4,
-            label = "Exposure",
-            value = "%+.1f".format(exposure / 100f),
-            onValueChange = { onExposureChange((it.toFloatOrNull() ?: 0f * 100).toInt()) }
+        // Exposure Compensation in 1/100 EV units, converted by CameraManager.
+        Text(text = "Exposure: %+.1f".format(exposure / 100f), color = Color.White, fontSize = 14.sp)
+        Slider(
+            value = exposure.toFloat().coerceIn(-200f, 200f),
+            onValueChange = { onExposureChange(it.toInt()) },
+            valueRange = -200f..200f,
+            steps = 7,
+            modifier = Modifier.fillMaxWidth()
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -118,6 +122,17 @@ fun ManualControlsPanel(
                 color = if (isAutoFocus) Color(0xFF00D4FF) else Color(0xFFB3B3B3),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (!isAutoFocus) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(text = "Focus distance: %.1fm".format(focusDistance), color = Color.White, fontSize = 12.sp)
+            Slider(
+                value = focusDistance.coerceAtLeast(0f),
+                onValueChange = onFocusDistanceChange,
+                valueRange = 0f..10f,
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
@@ -170,12 +185,7 @@ fun WhiteBalanceSelector(
     current: WhiteBalanceMode = WhiteBalanceMode.AUTO,
     onSelect: (WhiteBalanceMode) -> Unit = {}
 ) {
-    val modes = listOf(
-        WhiteBalanceMode.AUTO,
-        WhiteBalanceMode.DAYLIGHT,
-        WhiteBalanceMode.CLOUDY,
-        WhiteBalanceMode.SHADE
-    )
+    val modes = WhiteBalanceMode.values().toList()
 
     Column {
         Row(

@@ -2,26 +2,56 @@ package com.lumicam.camera.core
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import android.view.Surface
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.lumicam.camera.manual.WhiteBalanceMode
+import com.lumicam.camera.raw.Camera2RawCaptureManager
+import com.lumicam.camera.video.VideoFrameRate
+import com.lumicam.camera.video.VideoResolution
+import com.lumicam.processing.advanced.AIEnhancementProcessor
+import com.lumicam.processing.advanced.AIEnhancementSettings
+import com.lumicam.processing.filters.FilterEngine
+import com.lumicam.processing.filters.FilterLibrary
+import com.lumicam.processing.filters.FilterPreset
+import com.lumicam.processing.stabilization.StabilizationMode
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
+@OptIn(ExperimentalCamera2Interop::class)
 class CameraManager(private val context: Context) {
 
     companion object {
@@ -30,6 +60,7 @@ class CameraManager(private val context: Context) {
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
     private var camera: Camera? = null
     private var cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -38,8 +69,34 @@ class CameraManager(private val context: Context) {
     private var onPhotoSaved: ((Uri, String) -> Unit)? = null
     private var onPhotoError: ((String) -> Unit)? = null
     private var onCameraReady: (() -> Unit)? = null
+    private var onVideoSaved: ((Uri, String) -> Unit)? = null
+    private var onVideoError: ((String) -> Unit)? = null
+    private var onRawSaved: ((Uri, String) -> Unit)? = null
+    private var onRawError: ((String) -> Unit)? = null
     private var lastLifecycleOwner: LifecycleOwner? = null
     private var lastPreviewView: PreviewView? = null
+
+    private val filterEngine = FilterEngine()
+    private val aiProcessor = AIEnhancementProcessor()
+    private var filter: FilterPreset = FilterLibrary.NATURAL
+    private var filterIntensity = 1.0f
+    private var lut: IntArray? = null
+    private var aiSettings = AIEnhancementSettings()
+    private var stabilizationMode = StabilizationMode.OFF
+    private var stabilizationStrength = 1.0f
+
+    private var currentRecording: Recording? = null
+    private var isRecordingVideo = false
+    private var videoResolution = VideoResolution.FHD_1080
+    private var videoFrameRate = VideoFrameRate.FPS_30
+    private var videoAudioEnabled = true
+
+    private var proMode = false
+    private var iso = 100
+    private var exposureCompensation = 0
+    private var whiteBalance = WhiteBalanceMode.AUTO
+    private var isAutoFocus = true
+    private var focusDistance = 0.0f
 
     fun initializeCamera(
         lifecycleOwner: LifecycleOwner,
@@ -69,16 +126,23 @@ class CameraManager(private val context: Context) {
         val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
 
         val preview = Preview.Builder()
-            .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
+            .setTargetAspectRatio(AspectRatio.RATIO_16_9)
+            .setTargetRotation(rotation)
             .build()
             .also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
 
-        imageCapture = ImageCapture.Builder()
-            .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
+        val capture = ImageCapture.Builder()
+            .setTargetAspectRatio(AspectRatio.RATIO_16_9)
             .setTargetRotation(rotation)
             .build()
+
+        applyStabilization(preview)
+        applyStabilization(capture)
+        applyProCaptureRequestOptions(capture)
+        imageCapture = capture
+        videoCapture = null
 
         try {
             cameraProvider?.unbindAll()
@@ -86,15 +150,137 @@ class CameraManager(private val context: Context) {
                 lifecycleOwner,
                 cameraSelector,
                 preview,
-                imageCapture
+                capture
             )
+            applyExposureCompensation()
         } catch (exc: Exception) {
             camera = null
+            imageCapture = null
             onPhotoError?.invoke("Failed to bind camera: ${exc.message}")
         }
     }
 
+    private fun rebindSamePhotoMode() {
+        val owner = lastLifecycleOwner ?: return
+        val previewView = lastPreviewView ?: return
+        bindCameraPreview(owner, previewView)
+    }
+
+    private fun rebindVideoMode() {
+        val owner = lastLifecycleOwner ?: return
+        val previewView = lastPreviewView ?: return
+        bindVideoMode(owner, previewView)
+    }
+
+    private fun bindVideoMode(
+        lifecycleOwner: LifecycleOwner,
+        previewView: PreviewView
+    ) {
+        val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
+
+        val preview = Preview.Builder()
+            .setTargetAspectRatio(AspectRatio.RATIO_16_9)
+            .setTargetRotation(rotation)
+            .build()
+            .also { it.setSurfaceProvider(previewView.surfaceProvider) }
+
+        val recorder = Recorder.Builder()
+            .setQualitySelector(
+                QualitySelector.from(
+                    qualityFor(videoResolution),
+                    FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+                )
+            )
+            .build()
+
+        val video = VideoCapture.withOutput(recorder)
+        video.setTargetRotation(rotation)
+        applyStabilization(preview)
+        applyStabilization(video)
+
+        try {
+            cameraProvider?.unbindAll()
+            imageCapture = null
+            videoCapture = video
+            camera = cameraProvider?.bindToLifecycle(
+                lifecycleOwner,
+                cameraSelector,
+                preview,
+                video
+            )
+            applyExposureCompensation()
+            onCameraReady?.invoke()
+        } catch (exc: Exception) {
+            camera = null
+            videoCapture = null
+            onVideoError?.invoke("Failed to bind video camera: ${exc.message}")
+            bindCameraPreview(lifecycleOwner, previewView)
+        }
+    }
+
+    private fun applyStabilization(preview: Preview) {
+        val mode = stabilizationCaptureRequestValue()
+        Camera2Interop.Extender(preview)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
+    }
+
+    private fun applyStabilization(imageCapture: ImageCapture) {
+        val mode = stabilizationCaptureRequestValue()
+        Camera2Interop.Extender(imageCapture)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
+    }
+
+    private fun applyStabilization(videoCapture: VideoCapture<Recorder>) {
+        val mode = stabilizationCaptureRequestValue()
+        Camera2Interop.Extender(videoCapture)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
+    }
+
+    private fun stabilizationCaptureRequestValue(): Int {
+        return when (stabilizationMode) {
+            StabilizationMode.OFF -> CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            StabilizationMode.SOFTWARE,
+            StabilizationMode.HARDWARE,
+            StabilizationMode.HYBRID -> CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+        }
+    }
+
+    private fun applyProCaptureRequestOptions(capture: ImageCapture) {
+        if (!proMode) return
+        val extender = Camera2Interop.Extender(capture)
+        extender.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
+        extender.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, awbMode())
+        if (isAutoFocus) {
+            extender.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+        } else {
+            extender.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            extender.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, if (focusDistance > 0f) 1f / focusDistance else 0f)
+        }
+    }
+
+    private fun awbMode(): Int {
+        return when (whiteBalance) {
+            WhiteBalanceMode.AUTO -> CaptureRequest.CONTROL_AWB_MODE_AUTO
+            WhiteBalanceMode.INCANDESCENT -> CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT
+            WhiteBalanceMode.FLUORESCENT -> CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT
+            WhiteBalanceMode.DAYLIGHT -> CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT
+            WhiteBalanceMode.CLOUDY -> CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT
+            WhiteBalanceMode.SHADE -> CaptureRequest.CONTROL_AWB_MODE_SHADE
+        }
+    }
+
+    private fun applyExposureCompensation() {
+        val state = camera?.cameraInfo?.exposureState ?: return
+        if (!state.isExposureCompensationSupported) return
+        val step = state.exposureCompensationStep.toFloat().coerceAtLeast(0.0001f)
+        val steps = (exposureCompensation / 100f / step).toInt()
+        camera?.cameraControl?.setExposureCompensationIndex(
+            steps.coerceIn(state.exposureCompensationRange.lower, state.exposureCompensationRange.upper)
+        )
+    }
+
     fun switchCamera() {
+        stopVideoRecording()
         cameraSelector = if (cameraSelector == CameraSelector.DEFAULT_BACK_CAMERA) {
             CameraSelector.DEFAULT_FRONT_CAMERA
         } else {
@@ -123,6 +309,150 @@ class CameraManager(private val context: Context) {
         return camera?.cameraInfo?.zoomState?.value?.minZoomRatio ?: 1.0f
     }
 
+    fun setFilter(filter: FilterPreset) {
+        this.filter = filter
+    }
+
+    fun setFilterIntensity(intensity: Float) {
+        filterIntensity = intensity.coerceIn(0f, 1f)
+    }
+
+    fun setLut(lut: IntArray?) {
+        this.lut = lut
+    }
+
+    fun setAiSettings(settings: AIEnhancementSettings) {
+        aiSettings = settings
+    }
+
+    fun setStabilizationMode(mode: StabilizationMode) {
+        stabilizationMode = mode
+        if (videoCapture != null || isRecordingVideo) rebindVideoMode() else rebindSamePhotoMode()
+    }
+
+    fun setStabilizationStrength(strength: Float) {
+        stabilizationStrength = strength.coerceIn(0f, 1f)
+    }
+
+    fun setProMode(enabled: Boolean) {
+        proMode = enabled
+        rebindSamePhotoMode()
+    }
+
+    fun setIso(iso: Int) {
+        this.iso = iso.coerceIn(50, 3200)
+        if (proMode) rebindSamePhotoMode()
+    }
+
+    fun setExposureCompensation(ev100: Int) {
+        exposureCompensation = ev100.coerceIn(-200, 200)
+        if (proMode) rebindSamePhotoMode() else applyExposureCompensation()
+    }
+
+    fun setWhiteBalance(mode: WhiteBalanceMode) {
+        whiteBalance = mode
+        if (proMode) rebindSamePhotoMode()
+    }
+
+    fun setAutoFocus(enabled: Boolean) {
+        isAutoFocus = enabled
+        if (proMode) rebindSamePhotoMode()
+    }
+
+    fun setFocusDistance(distance: Float) {
+        focusDistance = distance.coerceAtLeast(0f)
+        if (proMode && !isAutoFocus) rebindSamePhotoMode()
+    }
+
+    fun setVideoSettings(
+        resolution: VideoResolution,
+        frameRate: VideoFrameRate,
+        audioEnabled: Boolean
+    ) {
+        videoResolution = resolution
+        videoFrameRate = frameRate
+        videoAudioEnabled = audioEnabled
+        if (!isRecordingVideo) rebindVideoMode()
+    }
+
+    fun isRawSupported(): Boolean {
+        val info = camera?.cameraInfo ?: return false
+        return try {
+            val cameraId = Camera2CameraInfo.from(info).cameraId
+            val cameraService = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+            val characteristics = cameraService.getCameraCharacteristics(cameraId)
+            val capabilities = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+            capabilities.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun takeRawPicture() {
+        if (!isRawSupported()) {
+            onRawError?.invoke("This camera does not advertise RAW capability")
+            return
+        }
+
+        val rawCameraId = try {
+            Camera2CameraInfo.from(camera?.cameraInfo ?: return).cameraId
+        } catch (_: Exception) {
+            null
+        }
+
+        stopVideoRecording()
+        cameraProvider?.unbindAll()
+        imageCapture = null
+        videoCapture = null
+        camera = null
+
+        val outputDir = File(context.getExternalFilesDir(null), "raw").apply { mkdirs() }
+        val name = "IMG_RAW_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}.dng"
+        val outputFile = File(outputDir, name)
+
+        Camera2RawCaptureManager(context).captureRawDng(
+            outputFile = outputFile,
+            onSuccess = { rawFile ->
+                val published = publishRawToGallery(rawFile, name)
+                rawFile.delete()
+                mainExecutor.execute {
+                    if (published != null) {
+                        onRawSaved?.invoke(published, name)
+                    } else {
+                        onRawError?.invoke("RAW saved locally; gallery insert failed")
+                    }
+                    rebindSamePhotoMode()
+                }
+            },
+            onError = { message ->
+                mainExecutor.execute {
+                    onRawError?.invoke(message)
+                    rebindSamePhotoMode()
+                }
+            },
+            cameraId = rawCameraId
+        )
+    }
+
+    private fun publishRawToGallery(file: File, name: String): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/LUMICAM")
+            }
+            val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = context.contentResolver.insert(collection, values) ?: return null
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            } ?: return null
+            uri
+        } catch (exc: Exception) {
+            Log.e(TAG, "Failed to publish RAW DNG", exc)
+            null
+        }
+    }
+
     fun takePicture() {
         val capture = imageCapture
         if (capture == null) {
@@ -144,47 +474,25 @@ class CameraManager(private val context: Context) {
             cameraExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    var publishedUri: Uri? = null
-                    try {
-                        val values = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                            put(
-                                MediaStore.MediaColumns.RELATIVE_PATH,
-                                Environment.DIRECTORY_PICTURES + "/LUMICAM"
-                            )
-                        }
-                        val collection =
-                            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                        val uri = context.contentResolver.insert(collection, values)
-
-                        if (uri == null) {
-                            Log.e(TAG, "MediaStore insert returned null")
-                        } else {
-                            val stream = context.contentResolver.openOutputStream(uri)
-                            if (stream == null) {
-                                Log.e(TAG, "MediaStore openOutputStream returned null for $uri")
-                            } else {
-                                stream.use { out ->
-                                    tempFile.inputStream().use { input -> input.copyTo(out) }
-                                }
-                                publishedUri = uri
-                            }
-                        }
+                    val publishFile = try {
+                        processCapturedFile(tempFile)
                     } catch (exc: Exception) {
-                        Log.e(TAG, "Failed to publish photo to gallery", exc)
+                        Log.e(TAG, "Image processing failed; publishing original", exc)
+                        tempFile
                     }
+
+                    val publishedUri = publishPhotoToGallery(publishFile, name)
 
                     if (publishedUri != null) {
                         tempFile.delete()
+                        if (publishFile != tempFile) publishFile.delete()
                     } else {
                         Log.e(TAG, "Photo kept at ${tempFile.absolutePath}")
                     }
 
-                    // Callback arrives on a background thread; UI work must run on main.
                     mainExecutor.execute {
                         if (publishedUri != null) {
-                            onPhotoSaved?.invoke(publishedUri!!, name)
+                            onPhotoSaved?.invoke(publishedUri, name)
                         } else {
                             onPhotoError?.invoke("Saved locally; gallery insert failed")
                         }
@@ -201,6 +509,183 @@ class CameraManager(private val context: Context) {
         )
     }
 
+    private fun shouldProcessImage(): Boolean {
+        return filter.id != FilterLibrary.NATURAL.id ||
+            filterIntensity != 1.0f ||
+            lut != null ||
+            aiSettings.enabled
+    }
+
+    private fun processCapturedFile(source: File): File {
+        if (!shouldProcessImage()) return source
+
+        val original = BitmapFactory.decodeFile(source.absolutePath) ?: return source
+        val rotated = rotateByExif(original, source)
+        val width = rotated.width
+        val height = rotated.height
+        if (width <= 0 || height <= 0) return source
+
+        val input = IntArray(width * height)
+        rotated.getPixels(input, 0, width, 0, 0, width, height)
+
+        var pixels = filterEngine.applyFilterToFrame(input, filter, filterIntensity)
+        lut?.let { pixels = filterEngine.applyLutToFrame(pixels, it) }
+
+        var result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, width, 0, 0, width, height)
+
+        if (aiSettings.enabled) {
+            result = aiProcessor.enhance(result, aiSettings)
+        }
+
+        val output = File(context.getExternalFilesDir(null), "processed_${source.name}")
+        FileOutputStream(output).use { out ->
+            result.compress(Bitmap.CompressFormat.JPEG, 95, out)
+        }
+
+        return output
+    }
+
+    private fun rotateByExif(bitmap: Bitmap, file: File): Bitmap {
+        return try {
+            val exif = ExifInterface(file.absolutePath)
+            val orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            val degrees = when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            if (degrees == 0f) return bitmap
+            val matrix = Matrix().apply { postRotate(degrees) }
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (_: Exception) {
+            bitmap
+        }
+    }
+
+    private fun publishPhotoToGallery(file: File, name: String): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/LUMICAM")
+            }
+            val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = context.contentResolver.insert(collection, values) ?: return null
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            } ?: return null
+            uri
+        } catch (exc: Exception) {
+            Log.e(TAG, "Failed to publish photo to gallery", exc)
+            null
+        }
+    }
+
+    fun startVideoRecording() {
+        if (isRecordingVideo || currentRecording != null) return
+        if (videoCapture == null) {
+            bindVideoMode(lastLifecycleOwner ?: return, lastPreviewView ?: return)
+        }
+        val video = videoCapture ?: return
+        startVideoRecordingWith(video)
+    }
+
+    private fun startVideoRecordingWith(video: VideoCapture<Recorder>) {
+        val outputDir = File(context.getExternalFilesDir(null), "videos").apply { mkdirs() }
+        val name = "VID_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}.mp4"
+        val videoFile = File(outputDir, name)
+        val outputOptions = FileOutputOptions.Builder(videoFile).build()
+
+        try {
+            var pending = video.output.prepareRecording(context, outputOptions)
+            if (videoAudioEnabled) pending = pending.withAudioEnabled()
+
+            currentRecording = pending.start(mainExecutor) { event ->
+                when (event) {
+                    is VideoRecordEvent.Start -> {
+                        isRecordingVideo = true
+                    }
+                    is VideoRecordEvent.Finalize -> {
+                        isRecordingVideo = false
+                        currentRecording = null
+                        val hasError = event.hasError()
+                        if (!hasError && videoFile.exists() && videoFile.length() > 0) {
+                            val published = publishVideoToGallery(videoFile, name)
+                            mainExecutor.execute {
+                                if (published != null) {
+                                    onVideoSaved?.invoke(published, name)
+                                    videoFile.delete()
+                                } else {
+                                    onVideoError?.invoke("Video saved locally; gallery insert failed")
+                                }
+                            }
+                        } else {
+                            mainExecutor.execute {
+                                onVideoError?.invoke("Video recording failed: ${event.error}")
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            isRecordingVideo = true
+        } catch (exc: Exception) {
+            isRecordingVideo = false
+            onVideoError?.invoke("Video recording failed: ${exc.message}")
+        }
+    }
+
+    fun stopVideoRecording() {
+        currentRecording?.stop()
+        currentRecording = null
+        isRecordingVideo = false
+    }
+
+    fun pauseVideoRecording() {
+        currentRecording?.pause()
+    }
+
+    fun resumeVideoRecording() {
+        currentRecording?.resume()
+    }
+
+    fun rebindPhotoMode() {
+        stopVideoRecording()
+        rebindSamePhotoMode()
+    }
+
+    fun isRecordingVideo(): Boolean = isRecordingVideo
+
+    private fun publishVideoToGallery(file: File, name: String): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/LUMICAM")
+            }
+            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = context.contentResolver.insert(collection, values) ?: return null
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            } ?: return null
+            uri
+        } catch (exc: Exception) {
+            Log.e(TAG, "Failed to publish video to gallery", exc)
+            null
+        }
+    }
+
+    private fun qualityFor(resolution: VideoResolution): Quality {
+        return when (resolution) {
+            VideoResolution.HD_720 -> Quality.HD
+            VideoResolution.FHD_1080 -> Quality.FHD
+            VideoResolution.QHD_1440 -> Quality.FHD
+            VideoResolution.UHD_4K -> Quality.UHD
+        }
+    }
+
     fun setOnPhotoSaved(callback: (Uri, String) -> Unit) {
         onPhotoSaved = callback
     }
@@ -209,7 +694,24 @@ class CameraManager(private val context: Context) {
         onPhotoError = callback
     }
 
+    fun setOnVideoSaved(callback: (Uri, String) -> Unit) {
+        onVideoSaved = callback
+    }
+
+    fun setOnVideoError(callback: (String) -> Unit) {
+        onVideoError = callback
+    }
+
+    fun setOnRawSaved(callback: (Uri, String) -> Unit) {
+        onRawSaved = callback
+    }
+
+    fun setOnRawError(callback: (String) -> Unit) {
+        onRawError = callback
+    }
+
     fun shutdown() {
+        stopVideoRecording()
         cameraExecutor.shutdown()
     }
 

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -54,6 +56,7 @@ fun CameraScreen() {
     val maxZoom = remember { mutableStateOf(10.0f) }
     val lastPhotoUri = remember { mutableStateOf<Uri?>(null) }
     val showDiagnostics = remember { mutableStateOf(false) }
+    val showFeatures = remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -109,7 +112,8 @@ fun CameraScreen() {
                     .padding(top = 16.dp)
             ) {
                 GlassTopPanel(
-                    onDiagnostics = { showDiagnostics.value = true }
+                    onDiagnostics = { showDiagnostics.value = true },
+                    onFeatures = { showFeatures.value = !showFeatures.value }
                 )
             }
 
@@ -186,6 +190,20 @@ fun CameraScreen() {
                     onShowFullDiagnostics = { showDiagnostics.value = true }
                 )
             }
+
+            if (showFeatures.value) {
+                FeatureControlsPanel(
+                    cameraManager = cameraManager,
+                    onClose = { showFeatures.value = false },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(start = 16.dp, end = 16.dp, top = 96.dp, bottom = 16.dp)
+                )
+            }
+
+            BackHandler(enabled = showFeatures.value) {
+                showFeatures.value = false
+            }
         }
     } else {
         // Permission denied screen
@@ -220,6 +238,7 @@ fun CameraScreen() {
 @Composable
 fun GlassTopPanel(
     onDiagnostics: () -> Unit = {},
+    onFeatures: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -243,10 +262,21 @@ fun GlassTopPanel(
         )
 
         Icon(
+            imageVector = Icons.Default.Settings,
+            contentDescription = "Pro and advanced features",
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .size(24.dp)
+                .clip(CircleShape)
+                .clickable { onFeatures() },
+            tint = Color.White
+        )
+
+        Icon(
             imageVector = Icons.Default.Info,
             contentDescription = "Diagnostics",
             modifier = Modifier
-                .align(Alignment.CenterEnd)
+                .align(Alignment.Center)
                 .size(24.dp)
                 .clip(CircleShape)
                 .clickable { onDiagnostics() },

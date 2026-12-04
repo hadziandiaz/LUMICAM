@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -145,23 +146,12 @@ fun FilterIntensitySlider(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(24.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x33FFFFFF))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(intensity)
-                    .height(24.dp)
-                    .background(
-                        color = Color(0xFF00D4FF),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-            )
-        }
+        Slider(
+            value = intensity.coerceIn(0f, 1f),
+            onValueChange = onIntensityChange,
+            valueRange = 0f..1f,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 

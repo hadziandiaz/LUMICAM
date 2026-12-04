@@ -369,19 +369,92 @@ class FilterEngine {
             bf = (bf - adjustment.temperature / 100f * finalIntensity).coerceIn(0f, 1f)
         }
 
-        // Apply saturation
+        // Apply saturation as an interpolation around luminance.
         val luminance = 0.299f * rf + 0.587f * gf + 0.114f * bf
         val saturationFactor = adjustment.saturation - 1f
-        rf = (luminance + (rf - luminance) * adjustment.saturation * finalIntensity).coerceIn(0f, 1f)
-        gf = (luminance + (gf - luminance) * adjustment.saturation * finalIntensity).coerceIn(0f, 1f)
-        bf = (luminance + (bf - luminance) * adjustment.saturation * finalIntensity).coerceIn(0f, 1f)
+        rf = (rf + (rf - luminance) * saturationFactor * finalIntensity).coerceIn(0f, 1f)
+        gf = (gf + (gf - luminance) * saturationFactor * finalIntensity).coerceIn(0f, 1f)
+        bf = (bf + (bf - luminance) * saturationFactor * finalIntensity).coerceIn(0f, 1f)
 
-        // Convert back to 0-255 range
-        val rOut = (rf * 255).toInt()
-        val gOut = (gf * 255).toInt()
-        val bOut = (bf * 255).toInt()
+        // Apply tint (green/magenta) after color shifts.
+        if (adjustment.tint != 0f) {
+            val tintAmount = adjustment.tint / 100f * finalIntensity
+            gf = (gf - tintAmount).coerceIn(0f, 1f)
+            rf = (rf + tintAmount * 0.5f).coerceIn(0f, 1f)
+            bf = (bf + tintAmount * 0.5f).coerceIn(0f, 1f)
+        }
 
-        return (a shl 24) or (rOut shl 16) or (gOut shl 8) or bOut
+        // Apply hue rotation around the neutral gray axis.
+        if (adjustment.hue != 0f) {
+            val rotated = rotateHue(rf, gf, bf, adjustment.hue * finalIntensity)
+            rf = rotated[0]
+            gf = rotated[1]
+            bf = rotated[2]
+        }
+
+        // Convert back to 0-255 range, then apply an optional 256-entry LUT.
+        val adjustedPixel = packRgb(a, rf, gf, bf)
+        val finalPixel = filter.lutData?.let { lut ->
+            blendPixels(adjustedPixel, applyLut(adjustedPixel, lut), finalIntensity)
+        } ?: adjustedPixel
+
+        return finalPixel
+    }
+
+    fun applyLut(pixel: Int, lut: IntArray): Int {
+        if (lut.size != 256) return pixel
+        val a = (pixel shr 24) and 0xFF
+        val r = lut[(pixel shr 16) and 0xFF]
+        val g = lut[(pixel shr 8) and 0xFF]
+        val b = lut[pixel and 0xFF]
+        return (a shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
+    }
+
+    fun applyLutToFrame(frame: IntArray, lut: IntArray): IntArray {
+        return IntArray(frame.size) { i -> applyLut(frame[i], lut) }
+    }
+
+    private fun packRgb(a: Int, r: Float, g: Float, b: Float): Int {
+        return (a shl 24) or
+            (((r * 255).toInt().coerceIn(0, 255)) shl 16) or
+            (((g * 255).toInt().coerceIn(0, 255)) shl 8) or
+            ((b * 255).toInt().coerceIn(0, 255))
+    }
+
+    private fun blendPixels(original: Int, processed: Int, intensity: Float): Int {
+        val t = intensity.coerceIn(0f, 1f)
+        val a = (original shr 24) and 0xFF
+        fun channel(shift: Int): Int {
+            val o = (original shr shift) and 0xFF
+            val p = (processed shr shift) and 0xFF
+            return (o + (p - o) * t).toInt().coerceIn(0, 255)
+        }
+        return (a shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+    }
+
+    private fun rotateHue(r: Float, g: Float, b: Float, degrees: Float): FloatArray {
+        val rad = Math.toRadians(degrees.toDouble())
+        val cos = kotlin.math.cos(rad).toFloat()
+        val sin = kotlin.math.sin(rad).toFloat()
+
+        // RGB luminance-preserving hue rotation matrix.
+        val m = floatArrayOf(
+            0.213f + cos * 0.787f - sin * 0.213f,
+            0.715f - cos * 0.715f - sin * 0.715f,
+            0.072f - cos * 0.072f + sin * 0.928f,
+            0.213f - cos * 0.213f + sin * 0.143f,
+            0.715f + cos * 0.285f + sin * 0.140f,
+            0.072f - cos * 0.072f - sin * 0.283f,
+            0.213f - cos * 0.213f - sin * 0.787f,
+            0.715f - cos * 0.715f + sin * 0.715f,
+            0.072f + cos * 0.928f + sin * 0.072f
+        )
+
+        return floatArrayOf(
+            (r * m[0] + g * m[1] + b * m[2]).coerceIn(0f, 1f),
+            (r * m[3] + g * m[4] + b * m[5]).coerceIn(0f, 1f),
+            (r * m[6] + g * m[7] + b * m[8]).coerceIn(0f, 1f)
+        )
     }
 
     fun applyFilterToFrame(

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brightness2
 import androidx.compose.material.icons.filled.HdrOn
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -430,23 +431,12 @@ fun SliderControl(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(20.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0x33FFFFFF))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(value)
-                    .height(20.dp)
-                    .background(
-                        color = Color(0xFF00D4FF),
-                        shape = RoundedCornerShape(10.dp)
-                    )
-            )
-        }
+        Slider(
+            value = value.coerceIn(0f, 1f),
+            onValueChange = onValueChange,
+            valueRange = 0f..1f,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 

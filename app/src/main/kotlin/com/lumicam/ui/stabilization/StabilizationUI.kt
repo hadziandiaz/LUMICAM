@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.VideoStable
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -143,23 +144,12 @@ fun StabilizationStrengthControl(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(24.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x33FFFFFF))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(strength)
-                    .height(24.dp)
-                    .background(
-                        color = Color(0xFF00D4FF),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-            )
-        }
+        Slider(
+            value = strength.coerceIn(0f, 1f),
+            onValueChange = onStrengthChange,
+            valueRange = 0f..1f,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
