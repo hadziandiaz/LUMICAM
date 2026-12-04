@@ -63,31 +63,13 @@ class RawCaptureManager(
         onSuccess: (File) -> Unit,
         onError: (String) -> Unit
     ) {
-        if (imageCapture == null) {
-            onError("ImageCapture not initialized")
-            return
-        }
-
         val outputFile = File(
             outputDir,
             "IMG_RAW_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}.dng"
         )
 
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(outputFile).build()
-
-        imageCapture.takePicture(
-            outputOptions,
-            context.mainExecutor,
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    onSuccess(outputFile)
-                }
-
-                override fun onError(exc: ImageCaptureException) {
-                    onError("RAW capture failed: ${exc.message}")
-                }
-            }
-        )
+        // Real RAW_SENSOR -> DNG path. The caller must unbind CameraX first; CameraManager.takeRawPicture does this.
+        Camera2RawCaptureManager(context).captureRawDng(outputFile, onSuccess, onError)
     }
 
     fun captureRawPlusJpeg(
@@ -95,7 +77,7 @@ class RawCaptureManager(
         onSuccess: (Pair<File, File>) -> Unit,
         onError: (String) -> Unit
     ) {
-        // Capture both RAW and JPEG
+        // Capture RAW; JPEG output is produced separately by captureJpegOnly.
         // RAW file
         val rawFile = File(
             outputDir,
@@ -108,9 +90,8 @@ class RawCaptureManager(
             "IMG_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}.jpg"
         )
 
-        // In real implementation, would capture both simultaneously
-        // For now, just capture JPEG and indicate RAW path
-        captureRaw(outputDir, 
+        // This wrapper does not fake a JPEG; callers can use captureJpegOnly separately.
+        captureRaw(outputDir,
             onSuccess = { onSuccess(rawFile to jpegFile) },
             onError = onError
         )

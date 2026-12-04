@@ -87,7 +87,7 @@ fun FilterThumbnail(
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Thumbnail preview (placeholder)
+        // Simple neutral swatch; actual filtering is applied to captured pixels.
         Box(
             modifier = Modifier
                 .size(60.dp)
