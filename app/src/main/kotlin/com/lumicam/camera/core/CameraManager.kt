@@ -6,6 +6,7 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
@@ -23,12 +24,16 @@ class CameraManager(private val context: Context) {
 
     private var onPhotoSaved: ((File) -> Unit)? = null
     private var onPhotoError: ((String) -> Unit)? = null
+    private var lastLifecycleOwner: LifecycleOwner? = null
+    private var lastPreviewView: androidx.camera.view.PreviewView? = null
 
     fun initializeCamera(
         lifecycleOwner: LifecycleOwner,
         previewView: androidx.camera.view.PreviewView,
         onReady: () -> Unit
     ) {
+        lastLifecycleOwner = lifecycleOwner
+        lastPreviewView = previewView
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         
         cameraProviderFuture.addListener(
@@ -37,7 +42,7 @@ class CameraManager(private val context: Context) {
                 bindCameraPreview(lifecycleOwner, previewView)
                 onReady()
             },
-            cameraExecutor
+            ContextCompat.getMainExecutor(context)
         )
     }
 
@@ -76,6 +81,10 @@ class CameraManager(private val context: Context) {
         } else {
             CameraSelector.DEFAULT_BACK_CAMERA
         }
+
+        val owner = lastLifecycleOwner ?: return
+        val previewView = lastPreviewView ?: return
+        bindCameraPreview(owner, previewView)
     }
 
     fun takePicture() {

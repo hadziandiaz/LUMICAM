@@ -26,10 +26,21 @@ class CameraPermissionManager(private val context: Context) {
     }
 
     fun hasStoragePermission(): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        ) == PackageManager.PERMISSION_GRANTED
+        return if (android.os.Build.VERSION.SDK_INT >= 33) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_IMAGES
+            ) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_MEDIA_VIDEO
+                ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
     }
 
     fun getRequiredPermissions(): Array<String> {
@@ -37,7 +48,14 @@ class CameraPermissionManager(private val context: Context) {
         
         if (!hasCameraPermission()) permissions.add(Manifest.permission.CAMERA)
         if (!hasAudioPermission()) permissions.add(Manifest.permission.RECORD_AUDIO)
-        if (!hasStoragePermission()) permissions.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        if (!hasStoragePermission()) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                permissions.add(Manifest.permission.READ_MEDIA_IMAGES)
+                permissions.add(Manifest.permission.READ_MEDIA_VIDEO)
+            } else {
+                permissions.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }
         
         return permissions.toTypedArray()
     }

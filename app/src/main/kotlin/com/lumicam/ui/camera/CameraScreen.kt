@@ -2,11 +2,16 @@ package com.lumicam.ui.camera
 
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -14,7 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -38,14 +45,20 @@ fun CameraScreen() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val permissionManager = remember { CameraPermissionManager(context) }
     val cameraManager = remember { CameraManager(context) }
-    val hasPermissions = remember { mutableStateOf(false) }
+    val hasPermissions = remember { mutableStateOf(permissionManager.hasAllPermissions()) }
     val isFrontCamera = remember { mutableStateOf(false) }
     val currentZoom = remember { mutableStateOf(1.0f) }
     val showDiagnostics = remember { mutableStateOf(false) }
 
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasPermissions.value = permissionManager.hasAllPermissions()
+    }
+
     LaunchedEffect(Unit) {
-        if (permissionManager.hasAllPermissions()) {
-            hasPermissions.value = true
+        if (!permissionManager.hasAllPermissions()) {
+            permissionLauncher.launch(permissionManager.getRequiredPermissions())
         }
     }
 
@@ -151,10 +164,24 @@ fun CameraScreen() {
                 .background(Color(0xFF1A1A1A)),
             contentAlignment = Alignment.Center
         ) {
-            androidx.compose.material3.Text(
-                "Camera permissions required",
-                color = Color.White
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    "Camera permissions required",
+                    color = Color.White
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Button(
+                    onClick = {
+                        permissionLauncher.launch(permissionManager.getRequiredPermissions())
+                    }
+                ) {
+                    Text("Grant Permissions")
+                }
+            }
         }
     }
 }
