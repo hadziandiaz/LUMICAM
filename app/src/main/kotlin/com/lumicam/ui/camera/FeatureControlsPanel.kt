@@ -3,12 +3,15 @@ package com.lumicam.ui.camera
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +38,7 @@ import com.lumicam.camera.video.VideoResolution
 import com.lumicam.processing.advanced.AIEnhancementSettings
 import com.lumicam.processing.filters.FilterLibrary
 import com.lumicam.processing.filters.FilterPreset
+import com.lumicam.processing.filters.SmoothCamFilter
 import com.lumicam.processing.stabilization.StabilizationMode
 import com.lumicam.ui.advanced.AIEnhancementPanel
 import com.lumicam.ui.filters.FilterSelector
@@ -66,6 +70,10 @@ fun FeatureControlsPanel(
     val selectedFilter = remember { mutableStateOf<FilterPreset>(FilterLibrary.NATURAL) }
     val filterIntensity = remember { mutableStateOf(1.0f) }
     val lutProfile = remember { mutableStateOf(VideoProfile.STANDARD) }
+    val smoothCamFilter = remember { mutableStateOf(SmoothCamFilter.NONE) }
+    val fakeLog = remember { mutableStateOf(false) }
+    val appleLogRestore = remember { mutableStateOf(false) }
+    val lutAmount = remember { mutableStateOf(1.0f) }
 
     val aiEnabled = remember { mutableStateOf(false) }
     val aiAutoAdjust = remember { mutableStateOf(true) }
@@ -184,6 +192,60 @@ fun FeatureControlsPanel(
             onValueChange = {
                 filterIntensity.value = it
                 cameraManager.setFilterIntensity(it)
+            },
+            valueRange = 0f..1f,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        SectionSpacer()
+
+        // SmoothCam-compatible 10-filter engine.
+        Text(text = "SmoothCam filters", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        ) {
+            SmoothCamFilter.values().forEach { sc ->
+                Button(
+                    onClick = {
+                        smoothCamFilter.value = sc
+                        cameraManager.setSmoothCamFilter(sc)
+                    },
+                    modifier = Modifier.padding(end = 4.dp)
+                ) {
+                    Text(sc.label, fontSize = 9.sp)
+                }
+                Spacer(modifier = Modifier.width(2.dp))
+            }
+        }
+
+        SectionSpacer()
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = {
+                    fakeLog.value = !fakeLog.value
+                    cameraManager.setFakeLog(fakeLog.value)
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text(if (fakeLog.value) "Fake LOG ON" else "Fake LOG OFF", fontSize = 9.sp) }
+
+            Spacer(modifier = Modifier.width(4.dp))
+
+            Button(
+                onClick = {
+                    appleLogRestore.value = !appleLogRestore.value
+                    if (appleLogRestore.value) cameraManager.loadAppleLogRestoreLut() else cameraManager.setCubeLut(null)
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text(if (appleLogRestore.value) "Apple Log 2 Restore" else "Apple LUT OFF", fontSize = 9.sp) }
+        }
+
+        Text(text = "LUT intensity: ${(lutAmount.value * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
+        androidx.compose.material3.Slider(
+            value = lutAmount.value,
+            onValueChange = {
+                lutAmount.value = it
+                cameraManager.setLutAmount(it)
             },
             valueRange = 0f..1f,
             modifier = Modifier.fillMaxWidth()

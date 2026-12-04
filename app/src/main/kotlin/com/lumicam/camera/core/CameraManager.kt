@@ -40,9 +40,12 @@ import com.lumicam.camera.video.VideoFrameRate
 import com.lumicam.camera.video.VideoResolution
 import com.lumicam.processing.advanced.AIEnhancementProcessor
 import com.lumicam.processing.advanced.AIEnhancementSettings
+import com.lumicam.processing.filters.CubeLut
 import com.lumicam.processing.filters.FilterEngine
 import com.lumicam.processing.filters.FilterLibrary
 import com.lumicam.processing.filters.FilterPreset
+import com.lumicam.processing.filters.SmoothCamFilter
+import com.lumicam.processing.filters.SmoothCamFilters
 import com.lumicam.processing.stabilization.StabilizationMode
 import java.io.File
 import java.io.FileOutputStream
@@ -81,6 +84,10 @@ class CameraManager(private val context: Context) {
     private var filter: FilterPreset = FilterLibrary.NATURAL
     private var filterIntensity = 1.0f
     private var lut: IntArray? = null
+    private var cubeLut: CubeLut? = null
+    private var lutAmount = 1.0f
+    private var smoothCamFilter = SmoothCamFilter.NONE
+    private var fakeLog = false
     private var aiSettings = AIEnhancementSettings()
     private var stabilizationMode = StabilizationMode.OFF
     private var stabilizationStrength = 1.0f
@@ -316,6 +323,33 @@ class CameraManager(private val context: Context) {
         this.lut = lut
     }
 
+    fun setCubeLut(lut: CubeLut?) {
+        this.cubeLut = lut
+    }
+
+    fun setLutAmount(amount: Float) {
+        lutAmount = amount.coerceIn(0f, 1f)
+    }
+
+    fun setSmoothCamFilter(filter: SmoothCamFilter) {
+        smoothCamFilter = filter
+    }
+
+    fun setFakeLog(enabled: Boolean) {
+        fakeLog = enabled
+    }
+
+    fun loadAppleLogRestoreLut() {
+        cubeLut = try {
+            context.assets.open("luts/Apple_Log2_Restore.cube").use { input ->
+                CubeLut.parse("Apple Log 2 Restore", input)
+            }
+        } catch (exc: Exception) {
+            Log.e(TAG, "Failed to load Apple_Log2_Restore.cube", exc)
+            null
+        }
+    }
+
     fun setAiSettings(settings: AIEnhancementSettings) {
         aiSettings = settings
     }
@@ -508,6 +542,9 @@ class CameraManager(private val context: Context) {
         return filter.id != FilterLibrary.NATURAL.id ||
             filterIntensity != 1.0f ||
             lut != null ||
+            cubeLut != null ||
+            smoothCamFilter != SmoothCamFilter.NONE ||
+            fakeLog ||
             aiSettings.enabled
     }
 
@@ -528,6 +565,10 @@ class CameraManager(private val context: Context) {
 
         var result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         result.setPixels(pixels, 0, width, 0, 0, width, height)
+
+        SmoothCamFilters.applyToBitmap(result, smoothCamFilter)
+        if (fakeLog) SmoothCamFilters.applyFakeLog(result)
+        cubeLut?.applyToBitmap(result, lutAmount)
 
         if (aiSettings.enabled) {
             result = aiProcessor.enhance(result, aiSettings)
