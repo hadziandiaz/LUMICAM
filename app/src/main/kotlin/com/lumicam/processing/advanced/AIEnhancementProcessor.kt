@@ -73,7 +73,7 @@ class AIEnhancementProcessor {
         return result
     }
 
-    private fun detectScene(image: Bitmap): SceneAnalysis {
+    fun detectScene(image: Bitmap): SceneAnalysis {
         val width = image.width
         val height = image.height
         val pixels = IntArray(width * height)
@@ -466,6 +466,6 @@ class IntelligentAutoMode {
      * Get scene analysis for UI
      */
     fun analyzeScene(image: Bitmap): SceneAnalysis {
-        return detectScene(image)
+        return aiProcessor.detectScene(image)
     }
 }

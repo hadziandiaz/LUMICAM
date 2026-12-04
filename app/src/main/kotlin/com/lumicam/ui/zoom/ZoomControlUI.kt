@@ -212,7 +212,7 @@ fun ZoomSlider(
                 .clip(CircleShape)
                 .background(Color.White)
                 .align(Alignment.CenterStart)
-                .padding(start = (value / 100f) * (maxWidth - 32.dp))
+                .padding(start = (maxWidth - 32.dp) * (value / 100f))
         )
     }
 }
