@@ -125,22 +125,23 @@ class CameraManager(private val context: Context) {
         // CameraX requires the surface provider to be read on the main thread.
         val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
 
-        val preview = Preview.Builder()
+        val previewBuilder = Preview.Builder()
             .setTargetAspectRatio(AspectRatio.RATIO_16_9)
             .setTargetRotation(rotation)
+        applyStabilization(previewBuilder)
+        val preview = previewBuilder
             .build()
             .also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
 
-        val capture = ImageCapture.Builder()
+        val captureBuilder = ImageCapture.Builder()
             .setTargetAspectRatio(AspectRatio.RATIO_16_9)
             .setTargetRotation(rotation)
-            .build()
+        applyStabilization(captureBuilder)
+        applyProCaptureRequestOptions(captureBuilder)
+        val capture = captureBuilder.build()
 
-        applyStabilization(preview)
-        applyStabilization(capture)
-        applyProCaptureRequestOptions(capture)
         imageCapture = capture
         videoCapture = null
 
@@ -178,9 +179,11 @@ class CameraManager(private val context: Context) {
     ) {
         val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
 
-        val preview = Preview.Builder()
+        val previewBuilder = Preview.Builder()
             .setTargetAspectRatio(AspectRatio.RATIO_16_9)
             .setTargetRotation(rotation)
+        applyStabilization(previewBuilder)
+        val preview = previewBuilder
             .build()
             .also { it.setSurfaceProvider(previewView.surfaceProvider) }
 
@@ -195,8 +198,6 @@ class CameraManager(private val context: Context) {
 
         val video = VideoCapture.withOutput(recorder)
         video.setTargetRotation(rotation)
-        applyStabilization(preview)
-        applyStabilization(video)
 
         try {
             cameraProvider?.unbindAll()
@@ -218,21 +219,15 @@ class CameraManager(private val context: Context) {
         }
     }
 
-    private fun applyStabilization(preview: Preview) {
+    private fun applyStabilization(preview: Preview.Builder) {
         val mode = stabilizationCaptureRequestValue()
         Camera2Interop.Extender(preview)
             .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
     }
 
-    private fun applyStabilization(imageCapture: ImageCapture) {
+    private fun applyStabilization(imageCapture: ImageCapture.Builder) {
         val mode = stabilizationCaptureRequestValue()
         Camera2Interop.Extender(imageCapture)
-            .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
-    }
-
-    private fun applyStabilization(videoCapture: VideoCapture<Recorder>) {
-        val mode = stabilizationCaptureRequestValue()
-        Camera2Interop.Extender(videoCapture)
             .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
     }
 
@@ -245,7 +240,7 @@ class CameraManager(private val context: Context) {
         }
     }
 
-    private fun applyProCaptureRequestOptions(capture: ImageCapture) {
+    private fun applyProCaptureRequestOptions(capture: ImageCapture.Builder) {
         if (!proMode) return
         val extender = Camera2Interop.Extender(capture)
         extender.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
