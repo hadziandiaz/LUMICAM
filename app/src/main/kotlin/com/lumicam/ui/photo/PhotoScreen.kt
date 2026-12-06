@@ -108,7 +108,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
     var selectedParam by remember { mutableStateOf<StripParam?>(null) }
     var showGrid by remember { mutableStateOf(false) }
     var showGuides by remember { mutableStateOf(false) }
-    var showAfPoints by remember { mutableStateOf(false) }
+    var showAfPoints by remember { mutableStateOf(true) }
     var histEnabled by remember { mutableStateOf(false) }
     var peakEnabled by remember { mutableStateOf(false) }
     var histogramBins by remember { mutableStateOf<FloatArray?>(null) }
@@ -279,12 +279,12 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(LumicamColors.Background)
     ) {
         AndroidView(
             factory = { ctx ->
                 PreviewView(ctx).apply {
-                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                    scaleType = PreviewView.ScaleType.FIT_CENTER
                     cameraManager.initializeCamera(lifecycleOwner, this, preferVideo = false) {
                         capabilities = cameraManager.getDeviceCapabilities()
                         rawSupported = cameraManager.isRawSupported()
@@ -319,7 +319,8 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 afColor = afColor,
                 showGrid = showGrid,
                 showGuides = showGuides,
-                showAfPoints = showAfPoints
+                showAfPoints = showAfPoints,
+                manualFocus = settings.afMode == AfMode.MF
             )
             val scores = peakingScores
             if (peakEnabled && settings.afMode == AfMode.MF && scores != null && peakingCols > 0) {
@@ -421,29 +422,40 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             }
 
             if (showTools) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xFF121215).copy(alpha = 0.92f))
-                        .horizontalScroll(rememberScrollState())
-                        .padding(6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .background(Color(0xFF121215).copy(alpha = 0.94f))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    ToolToggleChip("GRID", showGrid) { showGrid = !showGrid }
-                    ToolToggleChip("GUIDE", showGuides) { showGuides = !showGuides }
-                    ToolToggleChip("AF PTS", showAfPoints) { showAfPoints = !showAfPoints }
-                    ToolToggleChip("HIST", histEnabled) { histEnabled = !histEnabled }
-                    ToolToggleChip("PEAK", peakEnabled) { peakEnabled = !peakEnabled }
-                    ToolToggleChip("FLASH ${settings.flash.label}", settings.flash != FlashSetting.OFF) {
-                        val next = when (settings.flash) {
-                            FlashSetting.OFF -> FlashSetting.AUTO
-                            FlashSetting.AUTO -> FlashSetting.ON
-                            FlashSetting.ON -> if (capabilities.hasFlash) FlashSetting.TORCH else FlashSetting.OFF
-                            FlashSetting.TORCH -> FlashSetting.OFF
+                    com.lumicam.ui.components.ToolGroupLabel("MONITORING")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ToolToggleChip("HIST", histEnabled) { histEnabled = !histEnabled }
+                        ToolToggleChip("GRID", showGrid) { showGrid = !showGrid }
+                        ToolToggleChip("GUIDE", showGuides) { showGuides = !showGuides }
+                        ToolToggleChip("PEAK", peakEnabled) { peakEnabled = !peakEnabled }
+                    }
+                    com.lumicam.ui.components.ToolGroupLabel("FOCUS")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ToolToggleChip("AF PTS", showAfPoints && settings.afMode != AfMode.MF) {
+                            showAfPoints = !showAfPoints
                         }
-                        applySettings(settings.copy(flash = next))
+                        ToolToggleChip(
+                            label = if (capabilities.hasFlash) "FLASH ${settings.flash.label}" else "FLASH N/A",
+                            selected = settings.flash != FlashSetting.OFF,
+                            enabled = capabilities.hasFlash
+                        ) {
+                            val next = when (settings.flash) {
+                                FlashSetting.OFF -> FlashSetting.AUTO
+                                FlashSetting.AUTO -> FlashSetting.ON
+                                FlashSetting.ON -> FlashSetting.TORCH
+                                FlashSetting.TORCH -> FlashSetting.OFF
+                            }
+                            applySettings(settings.copy(flash = next))
+                        }
                     }
                 }
             }
@@ -559,27 +571,32 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
-            // Manual strip (mode-dependent cells)
+            // Manual strip: all five controls always visible; AUTO/P values
+            // show AUTO and lock in the adjustment bar.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                if (settings.mode == PhotoMode.M) {
-                    StripCell(
-                        label = "ISO",
-                        value = settings.iso.toString(),
-                        selected = selectedParam == StripParam.ISO,
-                        modifier = Modifier.weight(1f)
-                    ) { selectedParam = toggleParam(selectedParam, StripParam.ISO) }
-                }
-                if (settings.mode == PhotoMode.M || settings.mode == PhotoMode.S) {
-                    StripCell(
-                        label = "SHUTTER",
-                        value = ExposureFormat.shutterLabel(settings.shutterNs),
-                        selected = selectedParam == StripParam.SHUTTER,
-                        modifier = Modifier.weight(1f)
-                    ) { selectedParam = toggleParam(selectedParam, StripParam.SHUTTER) }
-                }
+                StripCell(
+                    label = "ISO",
+                    value = when (settings.mode) {
+                        PhotoMode.AUTO, PhotoMode.P -> "AUTO"
+                        PhotoMode.S -> (telemetry.iso ?: settings.iso).toString()
+                        PhotoMode.M -> settings.iso.toString()
+                    },
+                    selected = selectedParam == StripParam.ISO,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = toggleParam(selectedParam, StripParam.ISO) }
+                StripCell(
+                    label = "SHUTTER",
+                    value = if (settings.mode == PhotoMode.AUTO || settings.mode == PhotoMode.P) {
+                        "AUTO"
+                    } else {
+                        ExposureFormat.shutterLabel(settings.shutterNs)
+                    },
+                    selected = selectedParam == StripParam.SHUTTER,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = toggleParam(selectedParam, StripParam.SHUTTER) }
                 StripCell(
                     label = "EV",
                     value = "%+.1f".format(

@@ -270,6 +270,7 @@ fun AfOverlay(
     showGrid: Boolean,
     showGuides: Boolean,
     showAfPoints: Boolean,
+    manualFocus: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.fillMaxSize()) {
@@ -319,8 +320,8 @@ fun AfOverlay(
         }
 
         // Dense AF point grid only when the user enables AF PTS in tools.
-        // The exact active focus bracket below is always drawn.
-        if (showAfPoints) {
+        // In manual focus, AF points are hidden (focus peaking takes over).
+        if (showAfPoints && !manualFocus) {
             val cols = 7
             val rows = 5
             val bracket = 8.dp.toPx()
@@ -341,12 +342,16 @@ fun AfOverlay(
             }
         }
 
-        // Exact tap-to-focus rectangle (professional corner brackets, color = real AF state)
-        val fx = focusX.coerceIn(0f, 1f) * w
-        val fy = focusY.coerceIn(0f, 1f) * h
-        val half = 34.dp.toPx()
-        drawBracketCorners(fx, fy, half, afColor, 2.dp.toPx())
-        drawCircle(color = afColor, radius = 2.dp.toPx(), center = Offset(fx, fy))
+        // Exact tap-to-focus bracket: small and precise, same size class as
+        // the AF grid cells (never an oversized central rectangle), and hidden
+        // in manual focus where peaking indicates focus instead.
+        if (!manualFocus) {
+            val fx = focusX.coerceIn(0f, 1f) * w
+            val fy = focusY.coerceIn(0f, 1f) * h
+            val half = 13.dp.toPx()
+            drawBracketCorners(fx, fy, half, afColor, 1.8.dp.toPx())
+            drawCircle(color = afColor, radius = 1.8.dp.toPx(), center = Offset(fx, fy))
+        }
     }
 }
 
@@ -557,6 +562,19 @@ fun StripCell(
                 .background(if (selected) LumicamColors.Amber else Color.Transparent)
         )
     }
+}
+
+/** Tiny group heading inside the grouped tools popover. */
+@Composable
+fun ToolGroupLabel(text: String) {
+    Text(
+        text = text,
+        color = LumicamColors.TextDim,
+        fontSize = 8.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 1.2.sp,
+        fontFamily = FontFamily.Monospace
+    )
 }
 
 /** Small toggle chip used inside the compact tools popover. */

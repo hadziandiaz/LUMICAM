@@ -804,7 +804,29 @@ class CameraManager(private val context: Context) {
             photoSettings.isManualExposure
         }
 
-        if (manual) {
+        val flashSetting = if (isVideo) FlashSetting.OFF else photoSettings.flash
+        val flashActive = !isVideo && capabilities.hasFlash &&
+            (flashSetting == FlashSetting.ON || flashSetting == FlashSetting.AUTO)
+        if (flashActive) {
+            // Flash needs a live AE metering sequence to discharge. Using
+            // AE_MODE_OFF (manual exposure) blocks CameraX precapture, so the
+            // flash AE modes take over metering for this capture (documented
+            // trade-off: manual ISO/shutter are not locked while flash fires).
+            builder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_MODE,
+                if (flashSetting == FlashSetting.AUTO) {
+                    CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                } else {
+                    CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+                }
+            )
+            builder.setCaptureRequestOption(
+                CaptureRequest.FLASH_MODE,
+                CaptureRequest.FLASH_MODE_SINGLE
+            )
+            builder.clearCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY)
+            builder.clearCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME)
+        } else if (manual) {
             val iso = if (isVideo) {
                 videoSettings.iso
             } else if (photoSettings.mode == PhotoMode.S) {
@@ -815,6 +837,10 @@ class CameraManager(private val context: Context) {
             val shutter = if (isVideo) videoSettings.shutterNs else photoSettings.shutterNs
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.setCaptureRequestOption(
+                CaptureRequest.FLASH_MODE,
+                CaptureRequest.FLASH_MODE_OFF
+            )
+            builder.setCaptureRequestOption(
                 CaptureRequest.SENSOR_SENSITIVITY,
                 iso.coerceIn(capabilities.isoRange.first, capabilities.isoRange.last)
             )
@@ -824,6 +850,10 @@ class CameraManager(private val context: Context) {
             )
         } else {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            builder.setCaptureRequestOption(
+                CaptureRequest.FLASH_MODE,
+                CaptureRequest.FLASH_MODE_OFF
+            )
             builder.clearCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY)
             builder.clearCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME)
         }
@@ -847,6 +877,19 @@ class CameraManager(private val context: Context) {
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             stabilizationRequestValue()
         )
+
+        if (capabilities.oisModes.isNotEmpty()) {
+            val oisOn = stabilizationMode == StabilizationMode.HARDWARE ||
+                stabilizationMode == StabilizationMode.HYBRID
+            builder.setCaptureRequestOption(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                if (oisOn) {
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                } else {
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+                }
+            )
+        }
 
         val fps = videoFpsOverride ?: if (isVideo) videoSettings.frameRate.fps else null
         if (fps != null && fps > 0) {
@@ -1057,7 +1100,8 @@ class CameraManager(private val context: Context) {
         val structural = old.resolution != settings.resolution ||
             old.frameRate != settings.frameRate ||
             old.bitrate != settings.bitrate ||
-            old.audioEnabled != settings.audioEnabled
+            old.audioEnabled != settings.audioEnabled ||
+            old.stabilization != settings.stabilization
         if (structural && !isRecordingVideo) {
             rebindVideoModeInternal()
         } else {
@@ -1524,6 +1568,16 @@ class CameraManager(private val context: Context) {
             }
         }
 
+        // Bitmaps decoded from JPEG files are immutable; processing (LUT,
+        // filters) writes pixels in place, so work on a mutable copy.
+        if (!working.isMutable) {
+            val mutableCopy = working.copy(Bitmap.Config.ARGB_8888, true)
+            if (mutableCopy != null && mutableCopy !== working) {
+                working.recycle()
+                working = mutableCopy
+            }
+        }
+
         val processed = applyPostProcessing(working)
         val output = File(context.getExternalFilesDir(null), "processed_${source.name}")
         FileOutputStream(output).use { out ->
@@ -1795,6 +1849,10 @@ class CameraManager(private val context: Context) {
         cameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA
 
     fun shutdown() {
+        try {
+            camera?.cameraControl?.enableTorch(false)
+        } catch (_: Exception) {
+        }
         stopFocusPull()
         stopVideoRecording()
         statsJob?.cancel()
