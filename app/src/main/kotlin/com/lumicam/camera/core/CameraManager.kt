@@ -700,7 +700,20 @@ class CameraManager(private val context: Context) {
                         scores[r * cols + c] = (gx + gy) / 510f
                     }
                 }
-                mainExecutor.execute { onPeakingData?.invoke(scores, cols, rows) }
+                val displayRotation = lastPreviewView?.display?.rotation ?: Surface.ROTATION_0
+                if (displayRotation == Surface.ROTATION_90 || displayRotation == Surface.ROTATION_270) {
+                    // Analysis buffers are sensor-oriented (landscape); transpose
+                    // the grid so peaking aligns with the portrait preview.
+                    val transposed = FloatArray(scores.size)
+                    for (r in 0 until rows) {
+                        for (c in 0 until cols) {
+                            transposed[c * rows + r] = scores[r * cols + c]
+                        }
+                    }
+                    mainExecutor.execute { onPeakingData?.invoke(transposed, rows, cols) }
+                } else {
+                    mainExecutor.execute { onPeakingData?.invoke(scores, cols, rows) }
+                }
             }
         }
 

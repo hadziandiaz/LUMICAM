@@ -302,11 +302,15 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
-                        val nx = offset.x / size.width.coerceAtLeast(1)
-                        val ny = offset.y / size.height.coerceAtLeast(1)
-                        focusX = nx
-                        focusY = ny
-                        cameraManager.focusAt(nx, ny)
+                        val viewNx = offset.x / size.width.coerceAtLeast(1)
+                        val viewNy = offset.y / size.height.coerceAtLeast(1)
+                        val aspect = if (settings.aspect == CaptureAspect.RATIO_16_9) 0.5625f else 0.75f
+                        val rect = com.lumicam.ui.components.computePreviewRect(
+                            size.width.toFloat(), size.height.toFloat(), aspect
+                        )
+                        focusX = ((offset.x - rect.left) / rect.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        focusY = ((offset.y - rect.top) / rect.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        cameraManager.focusAt(viewNx, viewNy)
                         if (settings.afMode == AfMode.MF) {
                             applySettings(settings.copy(afMode = AfMode.AF_S))
                         }
@@ -320,11 +324,17 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 showGrid = showGrid,
                 showGuides = showGuides,
                 showAfPoints = showAfPoints,
-                manualFocus = settings.afMode == AfMode.MF
+                manualFocus = settings.afMode == AfMode.MF,
+                previewAspect = if (settings.aspect == CaptureAspect.RATIO_16_9) 0.5625f else 0.75f
             )
             val scores = peakingScores
             if (peakEnabled && settings.afMode == AfMode.MF && scores != null && peakingCols > 0) {
-                PeakingOverlay(scores = scores, cols = peakingCols, rows = peakingRows)
+                PeakingOverlay(
+                    scores = scores,
+                    cols = peakingCols,
+                    rows = peakingRows,
+                    previewAspect = if (settings.aspect == CaptureAspect.RATIO_16_9) 0.5625f else 0.75f
+                )
             }
         }
 

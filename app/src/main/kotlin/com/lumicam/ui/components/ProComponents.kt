@@ -262,6 +262,23 @@ fun SectionTitle(text: String) {
  * white = idle/inactive, amber = scanning/searching, green = locked/focused,
  * red = not focused. No indicator is invented.
  */
+/** Pixel rect of the letterboxed (FIT_CENTER) preview inside a full-size canvas. */
+data class PreviewRect(val left: Float, val top: Float, val width: Float, val height: Float)
+
+fun computePreviewRect(containerW: Float, containerH: Float, aspect: Float): PreviewRect {
+    if (containerW <= 0f || containerH <= 0f || aspect <= 0f) {
+        return PreviewRect(0f, 0f, containerW, containerH)
+    }
+    val containerAspect = containerW / containerH
+    return if (containerAspect > aspect) {
+        val rectW = containerH * aspect
+        PreviewRect((containerW - rectW) / 2f, 0f, rectW, containerH)
+    } else {
+        val rectH = containerW / aspect
+        PreviewRect(0f, (containerH - rectH) / 2f, containerW, rectH)
+    }
+}
+
 @Composable
 fun AfOverlay(
     focusX: Float,
@@ -271,6 +288,7 @@ fun AfOverlay(
     showGuides: Boolean,
     showAfPoints: Boolean,
     manualFocus: Boolean = false,
+    previewAspect: Float = 0.75f,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.fillMaxSize()) {
@@ -278,18 +296,27 @@ fun AfOverlay(
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
 
+        // All overlays are drawn inside the actual preview rect (FIT_CENTER
+        // letterbox), never across the black bars.
+        val rect = computePreviewRect(w, h, previewAspect)
+        val left = rect.left
+        val top = rect.top
+        val rw = rect.width
+        val rh = rect.height
+        val centerX = left + rw / 2f
+        val centerY = top + rh / 2f
+
         val faint = Color.White.copy(alpha = 0.22f)
         val guideColor = Color.White.copy(alpha = 0.35f)
 
         if (showGuides) {
-            // 90% and 80% frame guides
             listOf(0.90f, 0.80f).forEach { fraction ->
-                val marginX = w * (1f - fraction) / 2f
-                val marginY = h * (1f - fraction) / 2f
+                val marginX = rw * (1f - fraction) / 2f
+                val marginY = rh * (1f - fraction) / 2f
                 drawRect(
                     color = guideColor,
-                    topLeft = Offset(marginX, marginY),
-                    size = androidx.compose.ui.geometry.Size(w - marginX * 2f, h - marginY * 2f),
+                    topLeft = Offset(left + marginX, top + marginY),
+                    size = androidx.compose.ui.geometry.Size(rw - marginX * 2f, rh - marginY * 2f),
                     style = Stroke(width = 1.dp.toPx())
                 )
             }
@@ -297,23 +324,23 @@ fun AfOverlay(
 
         if (showGrid) {
             for (i in 1..2) {
-                val x = w * i / 3f
-                val y = h * i / 3f
-                drawLine(faint, Offset(x, 0f), Offset(x, h), strokeWidth = 1.dp.toPx())
-                drawLine(faint, Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx())
+                val x = left + rw * i / 3f
+                val y = top + rh * i / 3f
+                drawLine(faint, Offset(x, top), Offset(x, top + rh), strokeWidth = 1.dp.toPx())
+                drawLine(faint, Offset(left, y), Offset(left + rw, y), strokeWidth = 1.dp.toPx())
             }
             // center cross
             drawLine(
                 guideColor,
-                Offset(w / 2f - 14.dp.toPx(), h / 2f),
-                Offset(w / 2f + 14.dp.toPx(), h / 2f),
+                Offset(centerX - 14.dp.toPx(), centerY),
+                Offset(centerX + 14.dp.toPx(), centerY),
                 strokeWidth = 1.2.dp.toPx(),
                 cap = StrokeCap.Round
             )
             drawLine(
                 guideColor,
-                Offset(w / 2f, h / 2f - 14.dp.toPx()),
-                Offset(w / 2f, h / 2f + 14.dp.toPx()),
+                Offset(centerX, centerY - 14.dp.toPx()),
+                Offset(centerX, centerY + 14.dp.toPx()),
                 strokeWidth = 1.2.dp.toPx(),
                 cap = StrokeCap.Round
             )
@@ -331,8 +358,8 @@ fun AfOverlay(
 
             for (row in 0 until rows) {
                 for (col in 0 until cols) {
-                    val cx = w * (col + 0.5f) / cols
-                    val cy = h * (row + 0.5f) / rows
+                    val cx = left + rw * (col + 0.5f) / cols
+                    val cy = top + rh * (row + 0.5f) / rows
                     val isActive = col == activeCol && row == activeRow
                     val color = if (isActive) afColor else Color.White.copy(alpha = 0.32f)
                     val half = if (isActive) activeBracket / 2f else bracket / 2f
@@ -346,8 +373,8 @@ fun AfOverlay(
         // the AF grid cells (never an oversized central rectangle), and hidden
         // in manual focus where peaking indicates focus instead.
         if (!manualFocus) {
-            val fx = focusX.coerceIn(0f, 1f) * w
-            val fy = focusY.coerceIn(0f, 1f) * h
+            val fx = left + focusX.coerceIn(0f, 1f) * rw
+            val fy = top + focusY.coerceIn(0f, 1f) * rh
             val half = 13.dp.toPx()
             drawBracketCorners(fx, fy, half, afColor, 1.8.dp.toPx())
             drawCircle(color = afColor, radius = 1.8.dp.toPx(), center = Offset(fx, fy))
@@ -650,14 +677,14 @@ fun PeakingOverlay(
     scores: FloatArray,
     cols: Int,
     rows: Int,
+    previewAspect: Float = 0.75f,
     modifier: Modifier = Modifier
 ) {
     if (scores.isEmpty() || cols <= 0 || rows <= 0) return
     Canvas(modifier = modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val cellW = w / cols
-        val cellH = h / rows
+        val rect = computePreviewRect(size.width, size.height, previewAspect)
+        val cellW = rect.width / cols
+        val cellH = rect.height / rows
         var max = 0f
         for (s in scores) if (s > max) max = s
         if (max <= 0f) return@Canvas
@@ -670,7 +697,7 @@ fun PeakingOverlay(
                     drawCircle(
                         color = LumicamColors.Amber.copy(alpha = alpha),
                         radius = (cellW.coerceAtMost(cellH) * 0.22f).coerceAtLeast(1.5.dp.toPx()),
-                        center = Offset((c + 0.5f) * cellW, (r + 0.5f) * cellH)
+                        center = Offset(rect.left + (c + 0.5f) * cellW, rect.top + (r + 0.5f) * cellH)
                     )
                 }
             }
