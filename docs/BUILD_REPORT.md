@@ -103,3 +103,43 @@ CI: run `47643053881` success · APK SHA-256:
 - PHOTO LUT live preview is an analysis-frame thumbnail, not full-screen GPU.
 - Recorded software stabilization and recorded video LUT remain unimplemented
   (hardware EIS path and preview-only labels as documented above).
+
+## Addendum — Hardening round: LUT capture, flash, framing, AF (2026-12-06)
+
+Commits: `0c6ba01`, `dc7bd6d` · Backup: `backup/pre-hardening-c0a87e3`
+CI: runs `47649156524`, `47650894731` success · APK SHA-256:
+`14279FCAC779F27E570D41179A49A57191D4D34F080CC3E9A108ECBBED78C1B7`
+Root-cause analysis: `docs/BUG_ROOT_CAUSES.md`, design: `docs/NEW_UI_DESIGN.md`.
+
+### Verified on POCO M3 Pro 5G this session
+- **LUT photo capture fixed.** Root cause was an immutable decoded bitmap:
+  `CubeLut.applyToBitmap` threw in `setPixels`, the capture silently published
+  the original. With a deliberately strong test LUT (channel swap + invert),
+  the captured JPEG's darkest pixels average R5.5/G14.4/B233.6 — black became
+  blue through the LUT, proving the transformation is in the saved file.
+- **Framing:** preview is `FIT_CENTER` full-frame at natural 1x; overlay
+  elements (AF grid, guides, peaking) are now drawn only inside the actual
+  letterboxed preview rect, and tap-to-focus mapping uses the same rect.
+  Peaking scores are transposed for portrait analysis buffers.
+- **AF:** small 13dp corner bracket at the tap point (no oversized rectangle);
+  dense points only when AF PTS is on; hidden in MF (peaking takes over).
+- **Flash:** ON/AUTO now request `CONTROL_AE_MODE_ON_ALWAYS_FLASH` /
+  `ON_AUTO_FLASH` + `FLASH_MODE_SINGLE` so CameraX precapture can discharge
+  the LED even from manual modes (manual exposure lock is suspended for flash
+  captures, documented in UI). TORCH uses `enableTorch`, turned off in
+  `shutdown()`. FLASH chip disables itself when the active camera reports no
+  flash. A flash capture in a dim corner shows the expected harsh shadow and
+  foreground illumination; final LED confirmation is by eye on the device.
+- **Stabilization:** mode changes rebind the video use case (builder interop
+  option now matches selection), OIS is requested when the device reports it,
+  and the MENU panel lists the exact device-reported mode values.
+- **Tools popover** is grouped (MONITORING / FOCUS / FLASH) and compact.
+- PHOTO strip shows all five cells in every mode; AUTO/P values read `AUTO`
+  and lock inside the adjustment bar.
+
+### Remaining limitations
+- Processed/re-encoded JPEGs do not carry the original EXIF block yet
+  (orientation is baked into pixels; other tags are dropped).
+- Video LUT remains preview-only (thumbnail), labelled as such; recorded
+  software stabilization remains preview-only.
+- Landscape layout is still not specially adapted.
