@@ -632,7 +632,6 @@ class CameraManager(private val context: Context) {
             ImageAnalysis.Builder()
                 .setTargetResolution(Size(640, 480))
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                .setBackpressure(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
                 .also { it.setAnalyzer(analysisExecutor, frameAnalyzer) }
         } catch (exc: Exception) {
