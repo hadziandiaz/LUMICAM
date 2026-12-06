@@ -42,3 +42,37 @@ during this session (`adb devices` empty). Must be installed and tested manually
 - Focus peaking and live histogram are not in this build (no bound ImageAnalysis).
 - Peak cameras/lens switching beyond CameraX logical cameras is not exposed on the POCO.
 - App stays portrait-locked, including Cinema.
+
+## Addendum — Professional Camera Experience Overhaul (2026-12-06)
+
+Commits: `0cec24f`, `3bc02ad` · Backup: `backup/pre-pro-overhaul-0aafbd9`
+CI: run `47638020978` success · APK SHA-256:
+`86D6CE9620C067430233924652E99542A77FCA5F896E73D7EB2C35ECFF5A31A2`
+
+### Runtime-verified on POCO M3 Pro 5G this session
+- PHOTO manual strip always visible (ISO/SHUTTER/EV/WB/FOCUS/FRAME); tapping a cell
+  opens a compact adjustment bar; M-mode ISO applies live; EV-vs-metered chip
+  computed correctly (e.g. −4.3 EV at ISO 100, 1/60 vs metered ISO 420, 1/14).
+- Live histogram from a real bound `ImageAnalysis` use case (fallback retry without
+  analysis if a device rejects the combination).
+- VIDEO strip (RES/FPS/SHUT/ISO/WB/FOCUS/STAB); recording UI shows timer, growing
+  file size, MIC status, PAUSE; RES/FPS/STAB cells disable while recording;
+  a test recording saved successfully to `Movies/LUMICAM`.
+- Camera LUT selector in PHOTO and VIDEO (LOOK chip): imported `.cube` library with
+  favorites, built-in Apple Log 2 Restore, intensity slider, live thumbnail preview
+  rendered from analysis frames with the actual LUT.
+
+### Honest limitations added by this phase
+- PHOTO LUT: applied to captured JPEGs. Live preview is a low-resolution thumbnail
+  from analysis frames, not a full-screen GPU preview.
+- VIDEO LUT: preview-only. Recorded video is explicitly labelled as ungraded;
+  no GL/MediaCodec grading pipeline exists yet.
+- Stabilization: STD/ENHANCED select the hardware
+  `CONTROL_VIDEO_STABILIZATION_MODE_ON` request for the recording pipeline when the
+  device reports it; SOFTWARE stabilizes the preview only and is labelled as such.
+  Recorded software stabilization is not implemented. OIS support is reported from
+  device characteristics (not claimed otherwise).
+- Focus peaking is computed from analysis-frame luminance gradients and shown only
+  in MF; it needs the user to enable PEAK + analysis binding.
+- AF points remain a software visualization of the active metering region (Android
+  exposes no physical AF point coordinates on this device).
