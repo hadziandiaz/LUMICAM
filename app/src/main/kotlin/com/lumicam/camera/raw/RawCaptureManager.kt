@@ -69,7 +69,7 @@ class RawCaptureManager(
         )
 
         // Real RAW_SENSOR -> DNG path. The caller must unbind CameraX first; CameraManager.takeRawPicture does this.
-        Camera2RawCaptureManager(context).captureRawDng(outputFile, onSuccess, onError)
+        Camera2RawCaptureManager(context).captureRawDng(rawFile = outputFile, onSuccess = onSuccess, onError = onError)
     }
 
     fun captureRawPlusJpeg(
@@ -77,22 +77,21 @@ class RawCaptureManager(
         onSuccess: (Pair<File, File>) -> Unit,
         onError: (String) -> Unit
     ) {
-        // Capture RAW; JPEG output is produced separately by captureJpegOnly.
-        // RAW file
-        val rawFile = File(
-            outputDir,
-            "IMG_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}.dng"
-        )
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+        val rawFile = File(outputDir, "IMG_$stamp.dng")
+        val jpegFile = File(outputDir, "IMG_$stamp.jpg")
 
-        // JPEG file
-        val jpegFile = File(
-            outputDir,
-            "IMG_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}.jpg"
-        )
-
-        // This wrapper does not fake a JPEG; callers can use captureJpegOnly separately.
-        captureRaw(outputDir,
-            onSuccess = { onSuccess(rawFile to jpegFile) },
+        // Real RAW+JPEG in one Camera2 session. The caller must unbind CameraX first.
+        Camera2RawCaptureManager(context).captureRawAndJpeg(
+            rawFile = rawFile,
+            jpegFile = jpegFile,
+            onSuccess = { raw, jpeg ->
+                if (jpeg != null) {
+                    onSuccess(raw to jpeg)
+                } else {
+                    onError("JPEG was not written by RAW+JPEG capture")
+                }
+            },
             onError = onError
         )
     }

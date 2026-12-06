@@ -3,12 +3,11 @@ package com.lumicam
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
-import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import com.lumicam.ui.camera.CameraScreen
+import com.lumicam.ui.app.LumicamApp
+import com.lumicam.ui.theme.LumicamColors
 import com.lumicam.ui.theme.LumicamTheme
 
 class MainActivity : ComponentActivity() {
@@ -16,11 +15,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             LumicamTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF1A1A1A)
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(LumicamColors.Background)
                 ) {
-                    CameraScreen()
+                    LumicamApp()
                 }
             }
         }

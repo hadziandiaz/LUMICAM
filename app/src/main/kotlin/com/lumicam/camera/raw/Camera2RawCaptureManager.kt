@@ -25,6 +25,9 @@ import java.io.FileOutputStream
  *
  * CameraX 1.3.1 does not expose RAW output, so this manager must be called while
  * CameraX is unbound. The caller rebinds CameraX after [onSuccess]/[onError].
+ *
+ * RAW+JPEG captures both formats in the same session/request; neither file is a
+ * renamed copy of the other.
  */
 class Camera2RawCaptureManager(private val context: Context) {
 
@@ -32,10 +35,44 @@ class Camera2RawCaptureManager(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun captureRawDng(
-        outputFile: File,
+        rawFile: File,
         onSuccess: (File) -> Unit,
         onError: (String) -> Unit,
         cameraId: String? = null
+    ) {
+        capture(
+            rawFile = rawFile,
+            jpegFile = null,
+            onSuccess = { raw, _ -> onSuccess(raw) },
+            onError = onError,
+            cameraId = cameraId
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    fun captureRawAndJpeg(
+        rawFile: File,
+        jpegFile: File,
+        onSuccess: (File, File?) -> Unit,
+        onError: (String) -> Unit,
+        cameraId: String? = null
+    ) {
+        capture(
+            rawFile = rawFile,
+            jpegFile = jpegFile,
+            onSuccess = onSuccess,
+            onError = onError,
+            cameraId = cameraId
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun capture(
+        rawFile: File,
+        jpegFile: File?,
+        onSuccess: (File, File?) -> Unit,
+        onError: (String) -> Unit,
+        cameraId: String?
     ) {
         val cameraService = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val selectedCameraId = cameraId ?: chooseCameraId(cameraService)
@@ -63,24 +100,47 @@ class Camera2RawCaptureManager(private val context: Context) {
             mainExecutor.execute { onError("This camera has no RAW_SENSOR output size") }
             return
         }
+        val jpegSizes: Array<Size> = jpegFile?.let {
+            streamMap?.getOutputSizes(ImageFormat.JPEG) ?: emptyArray()
+        } ?: emptyArray()
+        if (jpegFile != null && jpegSizes.isEmpty()) {
+            mainExecutor.execute { onError("This camera has no JPEG output size for RAW+JPEG") }
+            return
+        }
 
-        val size = rawSizes.maxByOrNull { it.width * it.height }!!
-        outputFile.parentFile?.mkdirs()
+        val rawSize = rawSizes.maxByOrNull { it.width * it.height }!!
+        val jpegSize = if (jpegFile != null) {
+            jpegSizes.maxByOrNull { it.width * it.height }!!
+        } else {
+            null
+        }
 
-        val imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, 1)
+        rawFile.parentFile?.mkdirs()
+        jpegFile?.parentFile?.mkdirs()
+
+        val rawReader = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 2)
+        val jpegReader = jpegSize?.let {
+            ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 2)
+        }
+
         val handlerThread = HandlerThread("LUMICAM-RAW").apply { start() }
         val handler = Handler(handlerThread.looper)
 
         var cameraDevice: CameraDevice? = null
         var session: CameraCaptureSession? = null
-        var pendingImage: Image? = null
+        var rawImage: Image? = null
+        var jpegImage: Image? = null
+        var jpegBytes: ByteArray? = null
         var captureResult: CaptureResult? = null
         var finished = false
 
         fun cleanup() {
-            try { pendingImage?.close() } catch (_: Exception) {}
-            pendingImage = null
-            try { imageReader.close() } catch (_: Exception) {}
+            try { rawImage?.close() } catch (_: Exception) {}
+            rawImage = null
+            try { jpegImage?.close() } catch (_: Exception) {}
+            jpegImage = null
+            try { rawReader.close() } catch (_: Exception) {}
+            try { jpegReader?.close() } catch (_: Exception) {}
             try { session?.close() } catch (_: Exception) {}
             try { cameraDevice?.close() } catch (_: Exception) {}
             handlerThread.quitSafely()
@@ -93,95 +153,129 @@ class Camera2RawCaptureManager(private val context: Context) {
             mainExecutor.execute { onError(message) }
         }
 
-        fun tryWriteDng() {
-            val image = pendingImage ?: return
+        fun tryWriteOutputs() {
+            val image = rawImage ?: return
             val result = captureResult ?: return
             if (finished) return
+            if (jpegFile != null && jpegBytes == null && jpegImage == null) return
             try {
-                outputFile.parentFile?.mkdirs()
-                FileOutputStream(outputFile).use { out ->
+                rawFile.parentFile?.mkdirs()
+                FileOutputStream(rawFile).use { out ->
                     DngCreator(characteristics, result).writeImage(out, image)
+                }
+                if (jpegFile != null) {
+                    val bytes = jpegBytes ?: run {
+                        val plane = jpegImage?.planes?.firstOrNull()
+                            ?: error("JPEG image has no planes")
+                        val buffer = plane.buffer
+                        val data = ByteArray(buffer.remaining())
+                        buffer.get(data)
+                        data
+                    }
+                    jpegFile.parentFile?.mkdirs()
+                    FileOutputStream(jpegFile).use { out -> out.write(bytes) }
                 }
                 finished = true
                 cleanup()
-                mainExecutor.execute { onSuccess(outputFile) }
+                mainExecutor.execute { onSuccess(rawFile, jpegFile?.takeIf { it.exists() }) }
             } catch (exc: Exception) {
-                fail("DNG write failed: ${exc.message}")
+                fail("RAW/JPEG write failed: ${exc.message}")
             }
         }
 
-        imageReader.setOnImageAvailableListener({ reader ->
+        rawReader.setOnImageAvailableListener({ reader ->
             try {
-                pendingImage = reader.acquireLatestImage()
-                tryWriteDng()
+                rawImage = reader.acquireLatestImage()
+                tryWriteOutputs()
             } catch (exc: Exception) {
                 fail("RAW image read failed: ${exc.message}")
             }
         }, handler)
 
-        try {
-        cameraService.openCamera(selectedCameraId, object : CameraDevice.StateCallback() {
-            override fun onOpened(camera: CameraDevice) {
-                cameraDevice = camera
-                try {
-                    camera.createCaptureSession(
-                        listOf(imageReader.surface),
-                        object : CameraCaptureSession.StateCallback() {
-                            override fun onConfigured(captureSession: CameraCaptureSession) {
-                                session = captureSession
-                                try {
-                                    val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-                                    request.addTarget(imageReader.surface)
-                                    request.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                                    request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
-                                    request.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-
-                                    captureSession.capture(
-                                        request.build(),
-                                        object : CameraCaptureSession.CaptureCallback() {
-                                            override fun onCaptureCompleted(
-                                                session: CameraCaptureSession,
-                                                request: CaptureRequest,
-                                                result: TotalCaptureResult
-                                            ) {
-                                                captureResult = result
-                                                tryWriteDng()
-                                            }
-
-                                            override fun onCaptureFailed(
-                                                session: CameraCaptureSession,
-                                                request: CaptureRequest,
-                                                failure: android.hardware.camera2.CaptureFailure
-                                            ) {
-                                                fail("RAW capture failed: ${failure.reason}")
-                                            }
-                                        },
-                                        handler
-                                    )
-                                } catch (exc: Exception) {
-                                    fail("RAW request failed: ${exc.message}")
-                                }
-                            }
-
-                            override fun onConfigureFailed(session: CameraCaptureSession) {
-                                fail("RAW capture session configuration failed")
-                            }
-                        },
-                        handler
-                    )
-                } catch (exc: Exception) {
-                    fail("RAW session failed: ${exc.message}")
+        jpegReader?.setOnImageAvailableListener({ reader ->
+            try {
+                val image = reader.acquireLatestImage()
+                jpegImage = image
+                val plane = image?.planes?.firstOrNull()
+                if (plane != null) {
+                    val buffer = plane.buffer
+                    val data = ByteArray(buffer.remaining())
+                    buffer.get(data)
+                    jpegBytes = data
                 }
-            }
-
-            override fun onDisconnected(camera: CameraDevice) {
-                fail("Camera disconnected during RAW capture")
-            }
-
-            override fun onError(camera: CameraDevice, error: Int) {
-                fail("Camera error during RAW capture: $error")
+                tryWriteOutputs()
+            } catch (exc: Exception) {
+                fail("JPEG image read failed: ${exc.message}")
             }
         }, handler)
+
+        try {
+            cameraService.openCamera(selectedCameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    cameraDevice = camera
+                    try {
+                        val surfaces = mutableListOf(rawReader.surface)
+                        jpegReader?.let { surfaces.add(it.surface) }
+                        camera.createCaptureSession(
+                            surfaces,
+                            object : CameraCaptureSession.StateCallback() {
+                                override fun onConfigured(captureSession: CameraCaptureSession) {
+                                    session = captureSession
+                                    try {
+                                        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                                        request.addTarget(rawReader.surface)
+                                        jpegReader?.let { request.addTarget(it.surface) }
+                                        request.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                                        request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                                        request.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                                        request.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
+
+                                        captureSession.capture(
+                                            request.build(),
+                                            object : CameraCaptureSession.CaptureCallback() {
+                                                override fun onCaptureCompleted(
+                                                    session: CameraCaptureSession,
+                                                    request: CaptureRequest,
+                                                    result: TotalCaptureResult
+                                                ) {
+                                                    captureResult = result
+                                                    tryWriteOutputs()
+                                                }
+
+                                                override fun onCaptureFailed(
+                                                    session: CameraCaptureSession,
+                                                    request: CaptureRequest,
+                                                    failure: android.hardware.camera2.CaptureFailure
+                                                ) {
+                                                    fail("RAW capture failed: ${failure.reason}")
+                                                }
+                                            },
+                                            handler
+                                        )
+                                    } catch (exc: Exception) {
+                                        fail("RAW request failed: ${exc.message}")
+                                    }
+                                }
+
+                                override fun onConfigureFailed(session: CameraCaptureSession) {
+                                    fail("RAW capture session configuration failed")
+                                }
+                            },
+                            handler
+                        )
+                    } catch (exc: Exception) {
+                        fail("RAW session failed: ${exc.message}")
+                    }
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    fail("Camera disconnected during RAW capture")
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    fail("Camera error during RAW capture: $error")
+                }
+            }, handler)
         } catch (exc: Exception) {
             fail("Cannot open camera for RAW capture: ${exc.message}")
         }
