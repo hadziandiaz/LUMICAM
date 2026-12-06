@@ -318,24 +318,26 @@ fun AfOverlay(
             )
         }
 
-        if (!showAfPoints) return@Canvas
+        // Dense AF point grid only when the user enables AF PTS in tools.
+        // The exact active focus bracket below is always drawn.
+        if (showAfPoints) {
+            val cols = 7
+            val rows = 5
+            val bracket = 8.dp.toPx()
+            val activeBracket = 15.dp.toPx()
+            val activeCol = (focusX.coerceIn(0f, 1f) * (cols - 1) + 0.5f).toInt().coerceIn(0, cols - 1)
+            val activeRow = (focusY.coerceIn(0f, 1f) * (rows - 1) + 0.5f).toInt().coerceIn(0, rows - 1)
 
-        val cols = 7
-        val rows = 5
-        val bracket = 8.dp.toPx()
-        val activeBracket = 15.dp.toPx()
-        val activeCol = (focusX.coerceIn(0f, 1f) * (cols - 1) + 0.5f).toInt().coerceIn(0, cols - 1)
-        val activeRow = (focusY.coerceIn(0f, 1f) * (rows - 1) + 0.5f).toInt().coerceIn(0, rows - 1)
-
-        for (row in 0 until rows) {
-            for (col in 0 until cols) {
-                val cx = w * (col + 0.5f) / cols
-                val cy = h * (row + 0.5f) / rows
-                val isActive = col == activeCol && row == activeRow
-                val color = if (isActive) afColor else Color.White.copy(alpha = 0.32f)
-                val half = if (isActive) activeBracket / 2f else bracket / 2f
-                val stroke = if (isActive) 1.8.dp.toPx() else 1.dp.toPx()
-                drawBracketCorners(cx, cy, half, color, stroke)
+            for (row in 0 until rows) {
+                for (col in 0 until cols) {
+                    val cx = w * (col + 0.5f) / cols
+                    val cy = h * (row + 0.5f) / rows
+                    val isActive = col == activeCol && row == activeRow
+                    val color = if (isActive) afColor else Color.White.copy(alpha = 0.32f)
+                    val half = if (isActive) activeBracket / 2f else bracket / 2f
+                    val stroke = if (isActive) 1.8.dp.toPx() else 1.dp.toPx()
+                    drawBracketCorners(cx, cy, half, color, stroke)
+                }
             }
         }
 
@@ -508,8 +510,8 @@ fun LevelIndicator(level: Float, modifier: Modifier = Modifier) {
 }
 
 /**
- * One cell of the always-visible manual control strip. Shows label + current
- * value; tap opens the compact adjustment bar in the owning screen.
+ * One cell of the manual control strip: borderless text column (label over
+ * value) with an amber underline when selected — camera-like, not a card.
  */
 @Composable
 fun StripCell(
@@ -522,15 +524,8 @@ fun StripCell(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (selected) Color(0xFF2A2000) else Color(0xFF101013))
-            .border(
-                1.dp,
-                if (selected) LumicamColors.Amber else LumicamColors.Line,
-                RoundedCornerShape(4.dp)
-            )
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(horizontal = 2.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
@@ -549,10 +544,47 @@ fun StripCell(
                 selected -> LumicamColors.Amber
                 else -> LumicamColors.Text
             },
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = FontFamily.Monospace,
             maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .width(22.dp)
+                .height(2.dp)
+                .background(if (selected) LumicamColors.Amber else Color.Transparent)
+        )
+    }
+}
+
+/** Small toggle chip used inside the compact tools popover. */
+@Composable
+fun ToolToggleChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(3.dp))
+            .background(if (selected) LumicamColors.Amber else Color(0xFF1A1A1E))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = when {
+                !enabled -> LumicamColors.TextDim
+                selected -> LumicamColors.AmberOn
+                else -> LumicamColors.TextSecondary
+            },
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace
         )
     }
 }

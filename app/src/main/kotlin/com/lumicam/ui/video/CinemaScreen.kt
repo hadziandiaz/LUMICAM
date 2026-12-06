@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +20,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -60,7 +60,8 @@ import com.lumicam.processing.color.LutEntry
 import com.lumicam.processing.color.LutRepository
 import com.lumicam.processing.filters.CubeLut
 import com.lumicam.processing.stabilization.StabilizationMode
-import com.lumicam.ui.color.LutSheetContent
+import com.lumicam.ui.color.APPLE_LOG_NAME
+import com.lumicam.ui.color.LutTray
 import com.lumicam.ui.components.AfOverlay
 import com.lumicam.ui.components.FocusScaleBar
 import com.lumicam.ui.components.HistogramView
@@ -72,6 +73,7 @@ import com.lumicam.ui.components.StripCell
 import com.lumicam.ui.components.TechLabel
 import com.lumicam.ui.components.TechValue
 import com.lumicam.ui.components.ToggleRow
+import com.lumicam.ui.components.ToolToggleChip
 import com.lumicam.ui.components.ValueSlider
 import com.lumicam.ui.components.formatBytes
 import com.lumicam.ui.components.formatDurationMs
@@ -98,11 +100,13 @@ fun CinemaScreen() {
     var focusX by remember { mutableStateOf(0.5f) }
     var focusY by remember { mutableStateOf(0.45f) }
     var showPanel by remember { mutableStateOf(false) }
+    var showTools by remember { mutableStateOf(false) }
     var showLut by remember { mutableStateOf(false) }
+    var showFocusPull by remember { mutableStateOf(false) }
     var selectedParam by remember { mutableStateOf<CinemaParam?>(null) }
-    var showGrid by remember { mutableStateOf(true) }
-    var showGuides by remember { mutableStateOf(true) }
-    var showAfPoints by remember { mutableStateOf(true) }
+    var showGrid by remember { mutableStateOf(false) }
+    var showGuides by remember { mutableStateOf(false) }
+    var showAfPoints by remember { mutableStateOf(false) }
     var histEnabled by remember { mutableStateOf(false) }
     var peakEnabled by remember { mutableStateOf(false) }
     var histogramBins by remember { mutableStateOf<FloatArray?>(null) }
@@ -139,13 +143,55 @@ fun CinemaScreen() {
         cameraManager.updateVideoSettings(next)
     }
 
-    fun applyLutEnabled(enabled: Boolean) {
-        lutEnabled = enabled
-        // Preview-only in cinema: cubeLut feeds analysis preview frames;
-        // the recorder output is never graded. Labelled honestly in the UI.
-        cameraManager.setCubeLut(if (enabled) loadedLut else null)
-        cameraManager.setLutAmount(lutIntensity)
-        cameraManager.setLutPreviewEnabled(enabled)
+    suspend fun resolveLut(name: String?): CubeLut? {
+        if (name == null) return null
+        if (name == APPLE_LOG_NAME) {
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    context.assets.open("luts/Apple_Log2_Restore.cube").use { input ->
+                        CubeLut.parse(APPLE_LOG_NAME, input)
+                    }
+                }.getOrNull()
+            }
+        }
+        val entry = lutEntries.firstOrNull { it.name == name } ?: return null
+        return lutRepository.load(entry)
+    }
+
+    fun previewLut(name: String?) {
+        scope.launch {
+            val lut = resolveLut(name)
+            cameraManager.setPreviewCubeLut(lut)
+            cameraManager.setPreviewLutAmount(lutIntensity)
+            cameraManager.setLutPreviewEnabled(name != null && lut != null)
+            if (name != null && lut == null) {
+                Toast.makeText(context, "LUT could not be loaded", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun applyLut(name: String?, intensity: Float) {
+        scope.launch {
+            val lut = resolveLut(name)
+            if (name != null && lut == null) {
+                Toast.makeText(context, "LUT could not be loaded", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            // Cinema: LUT affects the live preview only; recorder output stays ungraded.
+            loadedLut = lut
+            activeLutName = name
+            lutIntensity = intensity
+            lutEnabled = name != null
+            cameraManager.setPreviewCubeLut(lut)
+            cameraManager.setPreviewLutAmount(intensity)
+            cameraManager.setLutPreviewEnabled(name != null)
+        }
+    }
+
+    fun cancelLutPreview() {
+        cameraManager.setPreviewCubeLut(loadedLut)
+        cameraManager.setPreviewLutAmount(lutIntensity)
+        cameraManager.setLutPreviewEnabled(lutEnabled)
     }
 
     val lutImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -171,7 +217,7 @@ fun CinemaScreen() {
         }
         cameraManager.setOnTelemetry { telemetry = it }
         cameraManager.setOnRecordingStats { stats = it }
-        cameraManager.setOnHistogram { bins -> histogramBins = bins }
+        cameraManager.setOnHistogram { histogramBins = it }
         cameraManager.setOnPeakingData { scores, cols, rows ->
             peakingScores = scores
             peakingCols = cols
@@ -220,13 +266,12 @@ fun CinemaScreen() {
             null
         }
 
-    val stabShort = stabLabel(settings.stabilization)
     val stabStatus = when (settings.stabilization) {
         StabilizationMode.OFF -> "STAB OFF"
-        StabilizationMode.SOFTWARE -> "STAB SW PREVIEW"
+        StabilizationMode.SOFTWARE -> "STAB SW"
         StabilizationMode.HARDWARE,
         StabilizationMode.HYBRID ->
-            if (capabilities.hasVideoStabilization) "STAB HW" else "STAB HW N/A"
+            if (capabilities.hasVideoStabilization) "STAB HW" else "STAB N/A"
     }
 
     Box(
@@ -237,7 +282,7 @@ fun CinemaScreen() {
         AndroidView(
             factory = { ctx ->
                 PreviewView(ctx).apply {
-                    scaleType = PreviewView.ScaleType.FIT_CENTER
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
                     cameraManager.initializeCamera(lifecycleOwner, this, preferVideo = true) {
                         capabilities = cameraManager.getDeviceCapabilities()
                         maxZoom = cameraManager.getMaxZoomRatio().coerceAtLeast(1f)
@@ -280,110 +325,107 @@ fun CinemaScreen() {
             }
         }
 
-        // Top status bar
-        Row(
+        // Top information block
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            if (isRecording) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(LumicamColors.Red)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                TechValue(formatDurationMs(stats.durationMs), color = LumicamColors.Red)
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${settings.resolution.label} · ${settings.frameRate.fps} FPS · ∠${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}°",
-                    color = Color.White.copy(alpha = 0.9f),
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = if (isRecording) {
-                        "${formatBytes(stats.fileSizeBytes)} · ${formatRemainingStorage(remainingBytes, settings.bitrate)} · $stabStatus"
-                    } else {
-                        "${formatBytes(remainingBytes)} free · ${formatRemainingStorage(remainingBytes, settings.bitrate)} · $stabStatus"
-                    },
-                    color = if (stabStatus.endsWith("N/A")) LumicamColors.Amber else LumicamColors.TextSecondary,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF121215))
-                    .border(1.dp, LumicamColors.LineStrong, CircleShape)
-                    .clickable {
-                        cameraManager.switchCamera()
-                        zoom = minZoom
-                        cameraManager.setZoom(minZoom)
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Color.White, modifier = Modifier.size(19.dp))
-            }
-        }
-
-        Row(
-            modifier = Modifier.padding(start = 10.dp, top = 56.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            MonitoringChip("GRID", showGrid) { showGrid = !showGrid }
-            MonitoringChip("GUIDE", showGuides) { showGuides = !showGuides }
-            MonitoringChip("AF PTS", showAfPoints) { showAfPoints = !showAfPoints }
-            TechValue(
-                if (settings.audioEnabled) "AUDIO MIC" else "AUDIO OFF",
-                color = if (settings.audioEnabled) LumicamColors.Amber else LumicamColors.TextDim,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            if (manualEvOffset != null) {
-                val offset = manualEvOffset
-                val evColor = when {
-                    kotlin.math.abs(offset) < 0.35f -> LumicamColors.Green
-                    kotlin.math.abs(offset) < 2f -> LumicamColors.Amber
-                    else -> LumicamColors.Red
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xFF121215).copy(alpha = 0.85f))
-                        .border(1.dp, evColor, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                ) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isRecording) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(LumicamColors.Red)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = formatDurationMs(stats.durationMs),
+                                color = LumicamColors.Red,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
+                        Text(
+                            text = "${settings.resolution.label} · ${settings.frameRate.fps} FPS · ∠${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}° · " +
+                                if (settings.manualExposure) "ISO ${settings.iso}" else "ISO AUTO",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (manualEvOffset != null) {
+                            val offset = manualEvOffset
+                            val evColor = when {
+                                kotlin.math.abs(offset) < 0.35f -> LumicamColors.Green
+                                kotlin.math.abs(offset) < 2f -> LumicamColors.Amber
+                                else -> LumicamColors.Red
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "EV %+.1f".format(offset),
+                                color = evColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
                     Text(
-                        text = "EV %+.1f".format(offset),
-                        color = evColor,
+                        text = if (isRecording) {
+                            "${formatBytes(stats.fileSizeBytes)} · ${formatRemainingStorage(remainingBytes, settings.bitrate)} · $stabStatus · " +
+                                if (settings.audioEnabled) "AUDIO" else "NO AUDIO"
+                        } else {
+                            "${formatBytes(remainingBytes)} free · ${formatRemainingStorage(remainingBytes, settings.bitrate)} · $stabStatus · " +
+                                if (settings.audioEnabled) "AUDIO" else "NO AUDIO"
+                        },
+                        color = if (stabStatus.endsWith("N/A")) LumicamColors.Amber else LumicamColors.TextSecondary,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace
                     )
                 }
-            }
-        }
 
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(end = 10.dp, top = 56.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            MonitoringChip("HIST", histEnabled) { histEnabled = !histEnabled }
-            MonitoringChip("PEAK", peakEnabled) { peakEnabled = !peakEnabled }
-            MonitoringChip(
-                if (lutEnabled && activeLutName != null) "LOOK ON" else "LOOK",
-                lutEnabled || showLut
-            ) {
-                showLut = !showLut
-                if (showLut) selectedParam = null
+                ToolToggleChip(
+                    label = if (lutEnabled) "LOOK ON" else "LOOK",
+                    selected = lutEnabled || showLut
+                ) {
+                    showLut = !showLut
+                    if (showLut) {
+                        selectedParam = null
+                        showPanel = false
+                        showTools = false
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                ToolToggleChip(label = "TOOLS", selected = showTools) {
+                    showTools = !showTools
+                }
+            }
+
+            if (showTools) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF121215).copy(alpha = 0.92f))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ToolToggleChip("GRID", showGrid) { showGrid = !showGrid }
+                    ToolToggleChip("GUIDE", showGuides) { showGuides = !showGuides }
+                    ToolToggleChip("AF PTS", showAfPoints) { showAfPoints = !showAfPoints }
+                    ToolToggleChip("HIST", histEnabled) { histEnabled = !histEnabled }
+                    ToolToggleChip("PEAK", peakEnabled) { peakEnabled = !peakEnabled }
+                    ToolToggleChip("FOCUS PULL", showFocusPull) { showFocusPull = !showFocusPull }
+                }
             }
         }
 
@@ -393,7 +435,7 @@ fun CinemaScreen() {
                 bins = bins,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 10.dp, top = 92.dp)
+                    .padding(end = 12.dp, top = 96.dp)
             )
         }
 
@@ -403,7 +445,7 @@ fun CinemaScreen() {
                 onClose = { showPanel = false },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 10.dp, vertical = 230.dp)
+                    .padding(horizontal = 12.dp, vertical = 220.dp)
             ) {
                 CinemaExtrasContent(
                     settings = settings,
@@ -415,112 +457,68 @@ fun CinemaScreen() {
             }
         }
 
-        if (showLut) {
-            ProPanel(
-                title = "VIDEO LUT — PREVIEW ONLY",
-                onClose = { showLut = false },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 10.dp, vertical = 230.dp)
-            ) {
-                LutSheetContent(
-                    entries = lutEntries,
-                    favorites = lutFavorites,
-                    activeName = activeLutName,
-                    intensity = lutIntensity,
-                    enabled = lutEnabled,
-                    previewBitmap = lutPreviewBitmap,
-                    note = "Preview only — recorded video is NOT graded",
-                    onToggleEnabled = { applyLutEnabled(it) },
-                    onSelect = { entry ->
-                        scope.launch {
-                            val loaded = lutRepository.load(entry)
-                            if (loaded != null) {
-                                loadedLut = loaded
-                                activeLutName = entry.name
-                                if (!lutEnabled) applyLutEnabled(true) else cameraManager.setCubeLut(loaded)
-                            } else {
-                                Toast.makeText(context, "LUT could not be parsed", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onSelectApple = {
-                        scope.launch {
-                            val loaded = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    context.assets.open("luts/Apple_Log2_Restore.cube").use { input ->
-                                        CubeLut.parse("Apple Log 2 Restore", input)
-                                    }
-                                }.getOrNull()
-                            }
-                            if (loaded != null) {
-                                loadedLut = loaded
-                                activeLutName = "Apple Log 2 Restore"
-                                if (!lutEnabled) applyLutEnabled(true) else cameraManager.setCubeLut(loaded)
-                            } else {
-                                Toast.makeText(context, "Apple Log LUT asset unavailable", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onIntensity = { value ->
-                        lutIntensity = value
-                        cameraManager.setLutAmount(value)
-                    },
-                    onToggleFavorite = { name -> lutFavorites = lutRepository.toggleFavorite(name) },
-                    onImport = { lutImporter.launch(arrayOf("*/*")) }
-                )
-            }
-        }
-
-        // Zoom presets (hidden while panels are open)
-        if (!showPanel && !showLut && selectedParam == null) {
-            Row(
+        // Slim zoom column (hidden while panels are open)
+        if (!showPanel && !showLut && selectedParam == null && maxZoom > minZoom) {
+            Column(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 10.dp)
+                    .padding(end = 8.dp),
+                horizontalAlignment = Alignment.End
             ) {
                 val presets = listOf(minZoom, 1.5f, 2f, 3f, 5f, maxZoom)
                     .filter { it <= maxZoom + 0.01f }
                     .distinctBy { kotlin.math.round(it * 10) }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    presets.forEach { preset ->
-                        val selected = kotlin.math.abs(zoom - preset) < 0.05f
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
-                                .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
-                                .clickable {
-                                    zoom = preset
-                                    cameraManager.setZoom(preset)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (preset == preset.toInt().toFloat()) "${preset.toInt()}x" else "%.1fx".format(preset),
-                                color = if (selected) LumicamColors.AmberOn else Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
+                presets.forEach { preset ->
+                    val selected = kotlin.math.abs(zoom - preset) < 0.05f
+                    Text(
+                        text = if (preset == preset.toInt().toFloat()) "${preset.toInt()}x" else "%.1fx".format(preset),
+                        color = if (selected) LumicamColors.Amber else Color.White.copy(alpha = 0.75f),
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .clickable {
+                                zoom = preset
+                                cameraManager.setZoom(preset)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 9.dp)
+                    )
                 }
             }
         }
 
-        // Bottom: adjustment + focus scale + manual strip + record row
+        // Bottom stack
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            val param = selectedParam
-            if (param != null) {
+            if (showLut) {
+                LutTray(
+                    entries = lutEntries,
+                    favorites = lutFavorites,
+                    committedName = activeLutName,
+                    committedIntensity = lutIntensity,
+                    previewBitmap = lutPreviewBitmap,
+                    note = "Preview only — recording is NOT graded",
+                    onPreviewSelect = { previewLut(it) },
+                    onPreviewIntensity = { cameraManager.setPreviewLutAmount(it) },
+                    onApply = { name, intensity ->
+                        applyLut(name, intensity)
+                        showLut = false
+                    },
+                    onCancel = {
+                        cancelLutPreview()
+                        showLut = false
+                    },
+                    onToggleFavorite = { name -> lutFavorites = lutRepository.toggleFavorite(name) },
+                    onImport = { lutImporter.launch(arrayOf("*/*")) }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            } else if (selectedParam != null) {
                 CinemaAdjustment(
-                    param = param,
+                    param = selectedParam!!,
                     settings = settings,
                     capabilities = capabilities,
                     isRecording = isRecording,
@@ -530,9 +528,10 @@ fun CinemaScreen() {
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
-            if (maxDiopters > 0f && !showPanel && !showLut && selectedParam == null) {
+            // Focus pull block: only when explicitly enabled via TOOLS
+            if (showFocusPull && maxDiopters > 0f && !showLut && selectedParam == null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TechLabel("FOCUS", modifier = Modifier.weight(1f))
+                    TechLabel("FOCUS PULL", color = LumicamColors.Amber, modifier = Modifier.weight(1f))
                     TechValue(ExposureFormat.focusMeters(currentFocusDiopters), color = LumicamColors.Cyan)
                 }
                 FocusScaleBar(
@@ -549,20 +548,20 @@ fun CinemaScreen() {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    MonitoringChip("SET A", false) { focusA = currentFocusDiopters }
-                    MonitoringChip("SET B", false) { focusB = currentFocusDiopters }
-                    MonitoringChip("PULL", false) {
+                    ToolToggleChip("SET A", false) { focusA = currentFocusDiopters }
+                    ToolToggleChip("SET B", false) { focusB = currentFocusDiopters }
+                    ToolToggleChip("PULL", false) {
                         applySettings(settings.copy(afMode = AfMode.MF))
                         cameraManager.startFocusPull(focusA, focusB, (pullSeconds * 1000f).toLong())
                     }
-                    MonitoringChip("STOP", false) { cameraManager.stopFocusPull() }
+                    ToolToggleChip("STOP", false) { cameraManager.stopFocusPull() }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 StripCell(
                     label = "RES",
@@ -614,7 +613,7 @@ fun CinemaScreen() {
 
                 StripCell(
                     label = "STAB",
-                    value = stabShort,
+                    value = stabShort(settings.stabilization),
                     selected = selectedParam == CinemaParam.STAB,
                     enabled = !isRecording,
                     modifier = Modifier.weight(1f)
@@ -627,9 +626,23 @@ fun CinemaScreen() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
-                    MonitoringChip("MENU", showPanel) { showPanel = !showPanel }
-                    Spacer(modifier = Modifier.height(6.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "MENU",
+                        color = if (showPanel) LumicamColors.Amber else Color.White.copy(alpha = 0.8f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .clickable {
+                                showPanel = !showPanel
+                                if (showPanel) {
+                                    selectedParam = null
+                                    showLut = false
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
                     TechValue(
                         "∠${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}°",
                         color = LumicamColors.TextSecondary
@@ -638,7 +651,7 @@ fun CinemaScreen() {
 
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(68.dp)
                         .clip(CircleShape)
                         .border(3.dp, if (isRecording) LumicamColors.Red else Color.White, CircleShape)
                         .padding(4.dp)
@@ -654,39 +667,56 @@ fun CinemaScreen() {
                     if (isRecording) {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(26.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(LumicamColors.Red)
                         )
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(52.dp)
                                 .clip(CircleShape)
                                 .background(LumicamColors.Red)
                         )
                     }
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF121215).copy(alpha = 0.85f))
+                            .border(1.dp, LumicamColors.Line, CircleShape)
+                            .clickable {
+                                cameraManager.switchCamera()
+                                zoom = minZoom
+                                cameraManager.setZoom(minZoom)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("⇄", color = Color.White, fontSize = 17.sp)
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
                     if (isRecording) {
-                        MonitoringChip(if (stats.isPaused) "RESUME" else "PAUSE", stats.isPaused) {
-                            if (stats.isPaused) cameraManager.resumeVideoRecording() else cameraManager.pauseVideoRecording()
-                        }
+                        Text(
+                            text = if (stats.isPaused) "RESUME" else "PAUSE",
+                            color = if (stats.isPaused) LumicamColors.Amber else Color.White.copy(alpha = 0.8f),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .clickable {
+                                    if (stats.isPaused) cameraManager.resumeVideoRecording()
+                                    else cameraManager.pauseVideoRecording()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     } else {
                         TechValue(formatDurationMs(stats.durationMs), color = LumicamColors.TextDim)
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    TechLabel("REC ${settings.resolution.label}")
                 }
             }
-            Text(
-                text = "LOG-like look is software only. ${if (lutEnabled) "LUT is preview-only; recording is ungraded." else "Enable LOOK for a live LUT preview thumbnail (recording ungraded)."}",
-                color = LumicamColors.TextDim,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(top = 6.dp)
-            )
         }
     }
 }
@@ -699,7 +729,7 @@ private fun wbShort(mode: WhiteBalanceMode): String = when (mode) {
     else -> "${mode.value.toInt()}K"
 }
 
-private fun stabLabel(mode: StabilizationMode): String = when (mode) {
+private fun stabShort(mode: StabilizationMode): String = when (mode) {
     StabilizationMode.OFF -> "OFF"
     StabilizationMode.SOFTWARE -> "SW"
     StabilizationMode.HARDWARE -> "STD"
@@ -718,11 +748,16 @@ private fun CinemaAdjustment(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
             .background(Color(0xFF121215).copy(alpha = 0.97f))
-            .border(1.dp, LumicamColors.Line, RoundedCornerShape(6.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(LumicamColors.Amber)
+        )
+        Spacer(modifier = Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             TechLabel(param.name, color = LumicamColors.Amber, modifier = Modifier.weight(1f))
             Text(
@@ -732,7 +767,7 @@ private fun CinemaAdjustment(
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(3.dp))
                     .clickable { onClose() }
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
@@ -918,7 +953,7 @@ private fun CinemaExtrasContent(
         onValueChange = onPullSeconds
     )
     Text(
-        text = "Set points with SET A / SET B on the focus scale, then PULL.",
+        text = "Enable FOCUS PULL in TOOLS, set A/B on the scale, then PULL.",
         color = LumicamColors.TextDim,
         fontSize = 10.sp,
         fontFamily = FontFamily.Monospace
@@ -942,25 +977,4 @@ private fun CinemaExtrasContent(
         fontSize = 10.sp,
         fontFamily = FontFamily.Monospace
     )
-}
-
-@Composable
-private fun MonitoringChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
-            .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            color = if (selected) LumicamColors.AmberOn else Color.White,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace
-        )
-    }
 }

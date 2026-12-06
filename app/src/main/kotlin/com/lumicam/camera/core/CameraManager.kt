@@ -198,6 +198,9 @@ class CameraManager(private val context: Context) {
     private var onHistogram: ((FloatArray) -> Unit)? = null
     private var onPeakingData: ((FloatArray, Int, Int) -> Unit)? = null
     private var onLutPreviewFrame: ((Bitmap) -> Unit)? = null
+    // LUT used only for live preview frames; capture/recording use cubeLut.
+    @Volatile private var previewCubeLut: CubeLut? = null
+    @Volatile private var previewLutAmount: Float = 1f
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var lastAnalysisAt = 0L
     private var lastLutFrameAt = 0L
@@ -701,12 +704,15 @@ class CameraManager(private val context: Context) {
             }
         }
 
-        if (lutPreviewEnabled && cubeLut != null && now - lastLutFrameAt >= 700L) {
-            lastLutFrameAt = now
-            val frame = yuvToBitmap(image, 320)
-            if (frame != null) {
-                cubeLut?.applyToBitmap(frame, lutAmount)
-                mainExecutor.execute { onLutPreviewFrame?.invoke(frame) }
+        if (lutPreviewEnabled && now - lastLutFrameAt >= 700L) {
+            val lut = previewCubeLut
+            if (lut != null) {
+                lastLutFrameAt = now
+                val frame = yuvToBitmap(image, 320)
+                if (frame != null) {
+                    lut.applyToBitmap(frame, previewLutAmount)
+                    mainExecutor.execute { onLutPreviewFrame?.invoke(frame) }
+                }
             }
         }
     }
@@ -759,6 +765,15 @@ class CameraManager(private val context: Context) {
     fun setLutPreviewEnabled(enabled: Boolean) {
         lutPreviewEnabled = enabled
         ensureAnalysisBinding()
+    }
+
+    /** LUT used exclusively for live preview frames (camera tray preview). */
+    fun setPreviewCubeLut(lut: CubeLut?) {
+        previewCubeLut = lut
+    }
+
+    fun setPreviewLutAmount(amount: Float) {
+        previewLutAmount = amount.coerceIn(0f, 1f)
     }
 
     fun isAnalysisAvailable(): Boolean = analysisAvailable

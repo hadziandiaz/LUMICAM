@@ -186,7 +186,7 @@ private fun SectionTabs(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(58.dp)
+            .height(48.dp)
             .background(Color(0xFF0D0D10))
             .border(width = 1.dp, color = LumicamColors.Line)
     ) {
@@ -206,7 +206,7 @@ private fun SectionTabs(
                         .height(2.dp)
                         .background(if (isSelected) LumicamColors.Amber else Color.Transparent)
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = section.label,
                     color = when {

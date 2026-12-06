@@ -1,5 +1,7 @@
 package com.lumicam.ui.photo
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
@@ -10,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,12 +23,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.lumicam.camera.core.CameraManager
 import com.lumicam.camera.engine.AfMode
@@ -65,7 +68,8 @@ import com.lumicam.processing.color.ColorGradeSettings
 import com.lumicam.processing.color.LutEntry
 import com.lumicam.processing.color.LutRepository
 import com.lumicam.processing.filters.CubeLut
-import com.lumicam.ui.color.LutSheetContent
+import com.lumicam.ui.color.APPLE_LOG_NAME
+import com.lumicam.ui.color.LutTray
 import com.lumicam.ui.components.AfOverlay
 import com.lumicam.ui.components.HistogramView
 import com.lumicam.ui.components.PeakingOverlay
@@ -76,13 +80,14 @@ import com.lumicam.ui.components.StripCell
 import com.lumicam.ui.components.TechLabel
 import com.lumicam.ui.components.TechValue
 import com.lumicam.ui.components.ToggleRow
+import com.lumicam.ui.components.ToolToggleChip
 import com.lumicam.ui.components.ValueSlider
 import com.lumicam.ui.theme.LumicamColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class StripParam { ISO, SHUTTER, EV, WB, FOCUS, FRAME }
+private enum class StripParam { ISO, SHUTTER, EV, WB, FOCUS }
 
 @Composable
 fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = null) {
@@ -98,11 +103,12 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
     var focusX by remember { mutableStateOf(0.5f) }
     var focusY by remember { mutableStateOf(0.45f) }
     var showPanel by remember { mutableStateOf(false) }
+    var showTools by remember { mutableStateOf(false) }
     var showLut by remember { mutableStateOf(false) }
     var selectedParam by remember { mutableStateOf<StripParam?>(null) }
-    var showGrid by remember { mutableStateOf(true) }
+    var showGrid by remember { mutableStateOf(false) }
     var showGuides by remember { mutableStateOf(false) }
-    var showAfPoints by remember { mutableStateOf(true) }
+    var showAfPoints by remember { mutableStateOf(false) }
     var histEnabled by remember { mutableStateOf(false) }
     var peakEnabled by remember { mutableStateOf(false) }
     var histogramBins by remember { mutableStateOf<FloatArray?>(null) }
@@ -116,7 +122,6 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
     var countdown by remember { mutableStateOf<Int?>(null) }
     var rawSupported by remember { mutableStateOf(false) }
 
-    // LUT state (camera-level: preview thumbnail + applied to captured JPEG)
     var lutEntries by remember { mutableStateOf<List<LutEntry>>(emptyList()) }
     var lutFavorites by remember { mutableStateOf<Set<String>>(emptySet()) }
     var loadedLut by remember { mutableStateOf<CubeLut?>(null) }
@@ -139,11 +144,56 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
         cameraManager.updatePhotoSettings(next)
     }
 
-    fun applyLutEnabled(enabled: Boolean) {
-        lutEnabled = enabled
-        cameraManager.setCubeLut(if (enabled) loadedLut else null)
-        cameraManager.setLutAmount(lutIntensity)
-        cameraManager.setLutPreviewEnabled(enabled)
+    suspend fun resolveLut(name: String?): CubeLut? {
+        if (name == null) return null
+        if (name == APPLE_LOG_NAME) {
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    context.assets.open("luts/Apple_Log2_Restore.cube").use { input ->
+                        CubeLut.parse(APPLE_LOG_NAME, input)
+                    }
+                }.getOrNull()
+            }
+        }
+        val entry = lutEntries.firstOrNull { it.name == name } ?: return null
+        return lutRepository.load(entry)
+    }
+
+    fun previewLut(name: String?) {
+        scope.launch {
+            val lut = resolveLut(name)
+            cameraManager.setPreviewCubeLut(lut)
+            cameraManager.setPreviewLutAmount(lutIntensity)
+            cameraManager.setLutPreviewEnabled(name != null && lut != null)
+            if (name != null && lut == null) {
+                Toast.makeText(context, "LUT could not be loaded", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun applyLut(name: String?, intensity: Float) {
+        scope.launch {
+            val lut = resolveLut(name)
+            if (name != null && lut == null) {
+                Toast.makeText(context, "LUT could not be loaded", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            loadedLut = lut
+            activeLutName = name
+            lutIntensity = intensity
+            lutEnabled = name != null
+            cameraManager.setCubeLut(lut)
+            cameraManager.setLutAmount(intensity)
+            cameraManager.setPreviewCubeLut(lut)
+            cameraManager.setPreviewLutAmount(intensity)
+            cameraManager.setLutPreviewEnabled(name != null)
+        }
+    }
+
+    fun cancelLutPreview() {
+        cameraManager.setPreviewCubeLut(loadedLut)
+        cameraManager.setPreviewLutAmount(lutIntensity)
+        cameraManager.setLutPreviewEnabled(lutEnabled)
     }
 
     val lutImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -234,7 +284,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
         AndroidView(
             factory = { ctx ->
                 PreviewView(ctx).apply {
-                    scaleType = PreviewView.ScaleType.FIT_CENTER
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
                     cameraManager.initializeCamera(lifecycleOwner, this, preferVideo = false) {
                         capabilities = cameraManager.getDeviceCapabilities()
                         rawSupported = cameraManager.isRawSupported()
@@ -277,142 +327,126 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             }
         }
 
-        // Top status bar
-        Row(
+        // Top information bar (single compact block)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = settings.mode.label,
-                        color = LumicamColors.Amber,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = afText,
-                        color = afColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    if (settings.rawEnabled) {
-                        Spacer(modifier = Modifier.width(8.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = if (settings.rawJpeg) "RAW+JPEG" else "RAW",
+                            text = settings.mode.label,
                             color = LumicamColors.Amber,
-                            fontSize = 10.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = afText,
+                            color = afColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (settings.rawEnabled) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = if (settings.rawJpeg) "RAW+JPEG" else "RAW",
+                                color = LumicamColors.Amber,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
-                }
-                val isoText = telemetry.iso?.let { "ISO $it" }
-                    ?: if (settings.isManualExposure) "ISO ${settings.iso}" else "ISO AUTO"
-                val shutterText = telemetry.exposureNs?.let { ExposureFormat.shutterLabel(it) }
-                    ?: if (settings.mode == PhotoMode.M || settings.mode == PhotoMode.S) {
-                        ExposureFormat.shutterLabel(settings.shutterNs)
-                    } else {
-                        "1/60"
-                    }
-                val focal = capabilities.focalLengths.firstOrNull()
-                val focalText = focal?.let { "%.0fmm".format(it) } ?: ""
-                Text(
-                    text = listOf(isoText, shutterText, settings.aspect.label, focalText)
-                        .filter { it.isNotEmpty() }.joinToString("  "),
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-
-            TechChip(
-                text = settings.flash.label,
-                selected = settings.flash != FlashSetting.OFF,
-                enabled = capabilities.hasFlash || settings.flash == FlashSetting.OFF,
-                onClick = {
-                    val next = when (settings.flash) {
-                        FlashSetting.OFF -> FlashSetting.AUTO
-                        FlashSetting.AUTO -> FlashSetting.ON
-                        FlashSetting.ON -> if (capabilities.hasFlash) FlashSetting.TORCH else FlashSetting.OFF
-                        FlashSetting.TORCH -> FlashSetting.OFF
-                    }
-                    applySettings(settings.copy(flash = next))
-                }
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF121215))
-                    .border(1.dp, LumicamColors.LineStrong, CircleShape)
-                    .clickable {
-                        cameraManager.switchCamera()
-                        zoom = minZoom
-                        cameraManager.setZoom(minZoom)
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Color.White, modifier = Modifier.size(19.dp))
-            }
-        }
-
-        // Monitoring + view options (left)
-        Row(
-            modifier = Modifier.padding(start = 10.dp, top = 56.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            TechChip("GRID", showGrid) { showGrid = !showGrid }
-            TechChip("GUIDE", showGuides) { showGuides = !showGuides }
-            TechChip("AF PTS", showAfPoints) { showAfPoints = !showAfPoints }
-            if (manualEvOffset != null) {
-                val offset = manualEvOffset
-                val evColor = when {
-                    kotlin.math.abs(offset) < 0.35f -> LumicamColors.Green
-                    kotlin.math.abs(offset) < 2f -> LumicamColors.Amber
-                    else -> LumicamColors.Red
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xFF121215).copy(alpha = 0.85f))
-                        .border(1.dp, evColor, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = "EV %+.1f".format(offset),
-                        color = evColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace
+                    val isoText = telemetry.iso?.let { "ISO $it" }
+                        ?: if (settings.isManualExposure) "ISO ${settings.iso}" else "ISO AUTO"
+                    val shutterText = telemetry.exposureNs?.let { ExposureFormat.shutterLabel(it) }
+                        ?: if (settings.mode == PhotoMode.M || settings.mode == PhotoMode.S) {
+                            ExposureFormat.shutterLabel(settings.shutterNs)
+                        } else {
+                            "1/60"
+                        }
+                    val evText = "%+.1f".format(
+                        (capabilities.evStep.takeIf { it > 0f } ?: (1f / 6f)) * settings.evSteps
                     )
+                    val focal = capabilities.focalLengths.firstOrNull()
+                    val focalText = focal?.let { "%.0fmm".format(it) } ?: ""
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = listOf(isoText, shutterText, "EV $evText", settings.aspect.label, focalText)
+                                .filter { it.isNotEmpty() }.joinToString("   "),
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (manualEvOffset != null) {
+                            val offset = manualEvOffset
+                            val evColor = when {
+                                kotlin.math.abs(offset) < 0.35f -> LumicamColors.Green
+                                kotlin.math.abs(offset) < 2f -> LumicamColors.Amber
+                                else -> LumicamColors.Red
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "EV %+.1f".format(offset),
+                                color = evColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+
+                ToolToggleChip(
+                    label = if (lutEnabled) "LOOK ON" else "LOOK",
+                    selected = lutEnabled || showLut
+                ) {
+                    showLut = !showLut
+                    if (showLut) {
+                        selectedParam = null
+                        showPanel = false
+                        showTools = false
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                ToolToggleChip(label = "TOOLS", selected = showTools) {
+                    showTools = !showTools
                 }
             }
-        }
 
-        // View options (right): histogram, peaking, LUT
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(end = 10.dp, top = 56.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            TechChip("HIST", histEnabled) { histEnabled = !histEnabled }
-            TechChip("PEAK", peakEnabled) { peakEnabled = !peakEnabled }
-            TechChip(
-                text = if (lutEnabled && activeLutName != null) "LOOK ON" else "LOOK",
-                selected = lutEnabled || showLut,
-                onClick = {
-                    showLut = !showLut
-                    if (showLut) selectedParam = null
+            if (showTools) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF121215).copy(alpha = 0.92f))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ToolToggleChip("GRID", showGrid) { showGrid = !showGrid }
+                    ToolToggleChip("GUIDE", showGuides) { showGuides = !showGuides }
+                    ToolToggleChip("AF PTS", showAfPoints) { showAfPoints = !showAfPoints }
+                    ToolToggleChip("HIST", histEnabled) { histEnabled = !histEnabled }
+                    ToolToggleChip("PEAK", peakEnabled) { peakEnabled = !peakEnabled }
+                    ToolToggleChip("FLASH ${settings.flash.label}", settings.flash != FlashSetting.OFF) {
+                        val next = when (settings.flash) {
+                            FlashSetting.OFF -> FlashSetting.AUTO
+                            FlashSetting.AUTO -> FlashSetting.ON
+                            FlashSetting.ON -> if (capabilities.hasFlash) FlashSetting.TORCH else FlashSetting.OFF
+                            FlashSetting.TORCH -> FlashSetting.OFF
+                        }
+                        applySettings(settings.copy(flash = next))
+                    }
                 }
-            )
+            }
         }
 
         val bins = histogramBins
@@ -421,7 +455,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 bins = bins,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 10.dp, top = 92.dp)
+                    .padding(end = 12.dp, top = 96.dp)
             )
         }
 
@@ -431,72 +465,13 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 onClose = { showPanel = false },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 10.dp, vertical = 210.dp)
+                    .padding(horizontal = 12.dp, vertical = 196.dp)
             ) {
                 PhotoExtrasContent(
                     settings = settings,
                     capabilities = capabilities,
                     rawSupported = rawSupported,
                     onChange = { applySettings(it) }
-                )
-            }
-        }
-
-        if (showLut) {
-            ProPanel(
-                title = "CAMERA LUT",
-                onClose = { showLut = false },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 10.dp, vertical = 210.dp)
-            ) {
-                LutSheetContent(
-                    entries = lutEntries,
-                    favorites = lutFavorites,
-                    activeName = activeLutName,
-                    intensity = lutIntensity,
-                    enabled = lutEnabled,
-                    previewBitmap = lutPreviewBitmap,
-                    note = "Applied to captured JPEGs",
-                    onToggleEnabled = { applyLutEnabled(it) },
-                    onSelect = { entry ->
-                        scope.launch {
-                            val loaded = lutRepository.load(entry)
-                            if (loaded != null) {
-                                loadedLut = loaded
-                                activeLutName = entry.name
-                                if (!lutEnabled) applyLutEnabled(true) else cameraManager.setCubeLut(loaded)
-                            } else {
-                                Toast.makeText(context, "LUT could not be parsed", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onSelectApple = {
-                        scope.launch {
-                            val loaded = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    context.assets.open("luts/Apple_Log2_Restore.cube").use { input ->
-                                        CubeLut.parse("Apple Log 2 Restore", input)
-                                    }
-                                }.getOrNull()
-                            }
-                            if (loaded != null) {
-                                loadedLut = loaded
-                                activeLutName = "Apple Log 2 Restore"
-                                if (!lutEnabled) applyLutEnabled(true) else cameraManager.setCubeLut(loaded)
-                            } else {
-                                Toast.makeText(context, "Apple Log LUT asset unavailable", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    onIntensity = { value ->
-                        lutIntensity = value
-                        cameraManager.setLutAmount(value)
-                    },
-                    onToggleFavorite = { name ->
-                        lutFavorites = lutRepository.toggleFavorite(name)
-                    },
-                    onImport = { lutImporter.launch(arrayOf("*/*")) }
                 )
             }
         }
@@ -513,55 +488,68 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             }
         }
 
-        // Zoom presets (hidden while panels are open)
-        if (!showPanel && !showLut && selectedParam == null) {
-            Row(
+        // Slim zoom column (text only, hidden while panels are open)
+        if (!showPanel && !showLut && selectedParam == null && maxZoom > minZoom) {
+            Column(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 10.dp)
+                    .padding(end = 8.dp),
+                horizontalAlignment = Alignment.End
             ) {
                 val presets = listOf(minZoom, 1.5f, 2f, 3f, 5f, maxZoom)
                     .filter { it <= maxZoom + 0.01f }
                     .distinctBy { kotlin.math.round(it * 10) }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    presets.forEach { preset ->
-                        val selected = kotlin.math.abs(zoom - preset) < 0.05f
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
-                                .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
-                                .clickable {
-                                    zoom = preset
-                                    cameraManager.setZoom(preset)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (preset == preset.toInt().toFloat()) "${preset.toInt()}x" else "%.1fx".format(preset),
-                                color = if (selected) LumicamColors.AmberOn else Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
+                presets.forEach { preset ->
+                    val selected = kotlin.math.abs(zoom - preset) < 0.05f
+                    Text(
+                        text = if (preset == preset.toInt().toFloat()) "${preset.toInt()}x" else "%.1fx".format(preset),
+                        color = if (selected) LumicamColors.Amber else Color.White.copy(alpha = 0.75f),
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .clickable {
+                                zoom = preset
+                                cameraManager.setZoom(preset)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 9.dp)
+                    )
                 }
             }
         }
 
-        // Bottom: adjustment area + manual strip + mode + shutter
+        // Bottom stack: LUT tray / adjustment / strip / modes / shutter
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            val param = selectedParam
-            if (param != null) {
+            if (showLut) {
+                LutTray(
+                    entries = lutEntries,
+                    favorites = lutFavorites,
+                    committedName = activeLutName,
+                    committedIntensity = lutIntensity,
+                    previewBitmap = lutPreviewBitmap,
+                    note = "Applied to captured JPEGs",
+                    onPreviewSelect = { previewLut(it) },
+                    onPreviewIntensity = { cameraManager.setPreviewLutAmount(it) },
+                    onApply = { name, intensity ->
+                        applyLut(name, intensity)
+                        showLut = false
+                    },
+                    onCancel = {
+                        cancelLutPreview()
+                        showLut = false
+                    },
+                    onToggleFavorite = { name -> lutFavorites = lutRepository.toggleFavorite(name) },
+                    onImport = { lutImporter.launch(arrayOf("*/*")) }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            } else if (selectedParam != null) {
                 PhotoAdjustment(
-                    param = param,
+                    param = selectedParam!!,
                     settings = settings,
                     capabilities = capabilities,
                     telemetryIso = telemetry.iso,
@@ -571,32 +559,27 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
+            // Manual strip (mode-dependent cells)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                StripCell(
-                    label = "ISO",
-                    value = when (settings.mode) {
-                        PhotoMode.AUTO, PhotoMode.P -> "AUTO"
-                        PhotoMode.S -> (telemetry.iso ?: settings.iso).toString()
-                        PhotoMode.M -> settings.iso.toString()
-                    },
-                    selected = selectedParam == StripParam.ISO,
-                    modifier = Modifier.weight(1f)
-                ) { selectedParam = if (selectedParam == StripParam.ISO) null else StripParam.ISO }
-
-                StripCell(
-                    label = "SHUTTER",
-                    value = if (settings.mode == PhotoMode.AUTO || settings.mode == PhotoMode.P) {
-                        "AUTO"
-                    } else {
-                        ExposureFormat.shutterLabel(settings.shutterNs)
-                    },
-                    selected = selectedParam == StripParam.SHUTTER,
-                    modifier = Modifier.weight(1f)
-                ) { selectedParam = if (selectedParam == StripParam.SHUTTER) null else StripParam.SHUTTER }
-
+                if (settings.mode == PhotoMode.M) {
+                    StripCell(
+                        label = "ISO",
+                        value = settings.iso.toString(),
+                        selected = selectedParam == StripParam.ISO,
+                        modifier = Modifier.weight(1f)
+                    ) { selectedParam = toggleParam(selectedParam, StripParam.ISO) }
+                }
+                if (settings.mode == PhotoMode.M || settings.mode == PhotoMode.S) {
+                    StripCell(
+                        label = "SHUTTER",
+                        value = ExposureFormat.shutterLabel(settings.shutterNs),
+                        selected = selectedParam == StripParam.SHUTTER,
+                        modifier = Modifier.weight(1f)
+                    ) { selectedParam = toggleParam(selectedParam, StripParam.SHUTTER) }
+                }
                 StripCell(
                     label = "EV",
                     value = "%+.1f".format(
@@ -605,15 +588,13 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                     selected = selectedParam == StripParam.EV,
                     enabled = capabilities.evIndexRange.last > capabilities.evIndexRange.first,
                     modifier = Modifier.weight(1f)
-                ) { selectedParam = if (selectedParam == StripParam.EV) null else StripParam.EV }
-
+                ) { selectedParam = toggleParam(selectedParam, StripParam.EV) }
                 StripCell(
                     label = "WB",
                     value = wbShort(settings.whiteBalance),
                     selected = selectedParam == StripParam.WB,
                     modifier = Modifier.weight(1f)
-                ) { selectedParam = if (selectedParam == StripParam.WB) null else StripParam.WB }
-
+                ) { selectedParam = toggleParam(selectedParam, StripParam.WB) }
                 StripCell(
                     label = "FOCUS",
                     value = if (settings.afMode == AfMode.MF) {
@@ -623,25 +604,40 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                     },
                     selected = selectedParam == StripParam.FOCUS,
                     modifier = Modifier.weight(1f)
-                ) { selectedParam = if (selectedParam == StripParam.FOCUS) null else StripParam.FOCUS }
-
-                StripCell(
-                    label = "FRAME",
-                    value = settings.aspect.label,
-                    selected = selectedParam == StripParam.FRAME,
-                    modifier = Modifier.weight(1f)
-                ) { selectedParam = if (selectedParam == StripParam.FRAME) null else StripParam.FRAME }
+                ) { selectedParam = toggleParam(selectedParam, StripParam.FOCUS) }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-            SegmentedControl(
-                options = PhotoMode.values().map { it.label },
-                selectedIndex = PhotoMode.values().indexOf(settings.mode),
-                onSelect = { index ->
-                    applySettings(settings.copy(mode = PhotoMode.values()[index]))
+            // Slim mode selector
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                PhotoMode.values().forEach { mode ->
+                    val isSelected = settings.mode == mode
+                    Column(
+                        modifier = Modifier
+                            .clickable { applySettings(settings.copy(mode = mode)) }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = mode.label,
+                            color = if (isSelected) LumicamColors.Amber else Color.White.copy(alpha = 0.65f),
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(16.dp)
+                                .height(2.dp)
+                                .background(if (isSelected) LumicamColors.Amber else Color.Transparent)
+                        )
+                    }
                 }
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -649,10 +645,10 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(5.dp))
                         .background(Color(0xFF121215))
-                        .border(1.dp, LumicamColors.LineStrong, RoundedCornerShape(6.dp))
+                        .border(1.dp, LumicamColors.Line, RoundedCornerShape(5.dp))
                         .clickable { onOpenGallery() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -665,13 +661,13 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = "Gallery", tint = Color.White, modifier = Modifier.size(22.dp))
+                        Text("▦", color = Color.White, fontSize = 18.sp)
                     }
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(68.dp)
                         .clip(CircleShape)
                         .border(3.dp, Color.White, CircleShape)
                         .padding(4.dp)
@@ -680,48 +676,53 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(52.dp)
                             .clip(CircleShape)
                             .background(LumicamColors.Amber)
                     )
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    TechChip("MENU", showPanel) { showPanel = !showPanel }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    TechValue(settings.aspect.label)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF121215).copy(alpha = 0.85f))
+                            .border(1.dp, LumicamColors.Line, CircleShape)
+                            .clickable {
+                                cameraManager.switchCamera()
+                                zoom = minZoom
+                                cameraManager.setZoom(minZoom)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("⇄", color = Color.White, fontSize = 17.sp)
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "MENU",
+                        color = if (showPanel) LumicamColors.Amber else Color.White.copy(alpha = 0.8f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .clickable {
+                                showPanel = !showPanel
+                                if (showPanel) {
+                                    selectedParam = null
+                                    showLut = false
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
                 }
-            }
-            if (settings.mode == PhotoMode.S) {
-                Text(
-                    text = "S uses the last metered ISO (${telemetry.iso?.toString() ?: settings.iso.toString()}).",
-                    color = LumicamColors.TextDim,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-            if (settings.hdrEnabled) {
-                Text(
-                    text = "HDR: 3-frame bracket (−2 / 0 / +2 EV).",
-                    color = LumicamColors.TextDim,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-            }
-            if (settings.nightEnabled) {
-                Text(
-                    text = "Night is single-frame processing (no multi-frame stack).",
-                    color = LumicamColors.TextDim,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
             }
         }
     }
 }
+
+private fun toggleParam(current: StripParam?, next: StripParam): StripParam? =
+    if (current == next) null else next
 
 private fun wbShort(mode: WhiteBalanceMode): String = when (mode) {
     WhiteBalanceMode.AUTO -> "AUTO"
@@ -740,11 +741,16 @@ private fun PhotoAdjustment(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
             .background(Color(0xFF121215).copy(alpha = 0.97f))
-            .border(1.dp, LumicamColors.Line, RoundedCornerShape(6.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(LumicamColors.Amber)
+        )
+        Spacer(modifier = Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             TechLabel(param.name, color = LumicamColors.Amber, modifier = Modifier.weight(1f))
             Text(
@@ -754,7 +760,7 @@ private fun PhotoAdjustment(
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(3.dp))
                     .clickable { onClose() }
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
@@ -846,7 +852,7 @@ private fun PhotoAdjustment(
                         onValueChange = { onChange(settings.copy(focusDiopters = it)) }
                     )
                     Text(
-                        text = "Enable PEAK to highlight in-focus edges.",
+                        text = "Enable PEAK in TOOLS to highlight in-focus edges.",
                         color = LumicamColors.TextDim,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
@@ -861,20 +867,6 @@ private fun PhotoAdjustment(
                     )
                 }
             }
-            StripParam.FRAME -> {
-                SegmentedControl(
-                    options = CaptureAspect.values().map { it.label },
-                    selectedIndex = CaptureAspect.values().indexOf(settings.aspect),
-                    onSelect = { onChange(settings.copy(aspect = CaptureAspect.values()[it])) }
-                )
-                Text(
-                    text = "Focal length ${capabilities.focalLengths.firstOrNull()?.let { "%.0fmm".format(it) } ?: "reported by device"}. 1:1 captures 4:3 and center-crops.",
-                    color = LumicamColors.TextDim,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
         }
     }
 }
@@ -886,6 +878,20 @@ private fun PhotoExtrasContent(
     rawSupported: Boolean,
     onChange: (PhotoCaptureSettings) -> Unit
 ) {
+    SectionTitle("FRAME")
+    SegmentedControl(
+        options = CaptureAspect.values().map { it.label },
+        selectedIndex = CaptureAspect.values().indexOf(settings.aspect),
+        onSelect = { onChange(settings.copy(aspect = CaptureAspect.values()[it])) }
+    )
+    Text(
+        text = "1:1 captures 4:3 and center-crops. Focal length: ${capabilities.focalLengths.firstOrNull()?.let { "%.0fmm".format(it) } ?: "reported by device"}.",
+        color = LumicamColors.TextDim,
+        fontSize = 10.sp,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier.padding(top = 4.dp)
+    )
+
     SectionTitle("RESOLUTION")
     SegmentedControl(
         options = PhotoResolution.values().map { it.label },
@@ -942,34 +948,4 @@ private fun PhotoExtrasContent(
         valueRange = 70f..100f,
         onValueChange = { onChange(settings.copy(jpegQuality = it.toInt())) }
     )
-}
-
-@Composable
-private fun TechChip(
-    text: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
-            .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            color = when {
-                !enabled -> LumicamColors.TextDim
-                selected -> LumicamColors.AmberOn
-                else -> Color.White
-            },
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace
-        )
-    }
 }
