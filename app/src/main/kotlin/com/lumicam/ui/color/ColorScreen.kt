@@ -77,7 +77,9 @@ private const val EDITOR_MAX_DIMENSION = 2048
 @Composable
 fun ColorScreen(
     onApplyToCamera: (ColorGradeSettings) -> Unit,
-    onOpenCamera: () -> Unit
+    onOpenCamera: () -> Unit,
+    initialUri: Uri? = null,
+    onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -132,7 +134,9 @@ fun ColorScreen(
 
     LaunchedEffect(Unit) {
         refreshLuts()
-        if (!autoLoaded) {
+        if (initialUri != null) {
+            loadBitmapFromUri(initialUri)
+        } else if (!autoLoaded) {
             autoLoaded = true
             val latest = withContext(Dispatchers.IO) {
                 runCatching {
@@ -237,8 +241,22 @@ fun ColorScreen(
             .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) {
+                Text(
+                    text = "‹ BACK",
+                    color = LumicamColors.Amber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { onBack() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             Text(
-                text = "COLOR",
+                text = "EDIT",
                 color = Color.White,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,

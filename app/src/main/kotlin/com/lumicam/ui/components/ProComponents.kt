@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -316,40 +320,155 @@ fun AfOverlay(
 
         if (!showAfPoints) return@Canvas
 
-        val cols = 5
-        val rows = 4
-        val bracket = 9.dp.toPx()
-        val activeBracket = 16.dp.toPx()
-        val activeCol = (focusX.coerceIn(0f, 1f) * (cols - 1)).toInt()
-        val activeRow = (focusY.coerceIn(0f, 1f) * (rows - 1)).toInt()
+        val cols = 7
+        val rows = 5
+        val bracket = 8.dp.toPx()
+        val activeBracket = 15.dp.toPx()
+        val activeCol = (focusX.coerceIn(0f, 1f) * (cols - 1) + 0.5f).toInt().coerceIn(0, cols - 1)
+        val activeRow = (focusY.coerceIn(0f, 1f) * (rows - 1) + 0.5f).toInt().coerceIn(0, rows - 1)
 
         for (row in 0 until rows) {
             for (col in 0 until cols) {
                 val cx = w * (col + 0.5f) / cols
                 val cy = h * (row + 0.5f) / rows
                 val isActive = col == activeCol && row == activeRow
-                val color = if (isActive) afColor else Color.White.copy(alpha = 0.45f)
+                val color = if (isActive) afColor else Color.White.copy(alpha = 0.32f)
                 val half = if (isActive) activeBracket / 2f else bracket / 2f
-                val stroke = if (isActive) 2.dp.toPx() else 1.dp.toPx()
-                val gap = half * 0.45f
-                // four corners
-                drawLine(color, Offset(cx - half, cy - half), Offset(cx - gap, cy - half), stroke, StrokeCap.Round)
-                drawLine(color, Offset(cx - half, cy - half), Offset(cx - half, cy - gap), stroke, StrokeCap.Round)
-                drawLine(color, Offset(cx + gap, cy - half), Offset(cx + half, cy - half), stroke, StrokeCap.Round)
-                drawLine(color, Offset(cx + half, cy - half), Offset(cx + half, cy - gap), stroke, StrokeCap.Round)
-                drawLine(color, Offset(cx - half, cy + half), Offset(cx - gap, cy + half), stroke, StrokeCap.Round)
-                drawLine(color, Offset(cx - half, cy + half), Offset(cx - half, cy + gap), stroke, StrokeCap.Round)
-                drawLine(color, Offset(cx + gap, cy + half), Offset(cx + half, cy + half), stroke, StrokeCap.Round)
-                drawLine(color, Offset(cx + half, cy + half), Offset(cx + half, cy + gap), stroke, StrokeCap.Round)
+                val stroke = if (isActive) 1.8.dp.toPx() else 1.dp.toPx()
+                drawBracketCorners(cx, cy, half, color, stroke)
             }
         }
 
-        // Active focus point marker (exact tap position)
+        // Exact tap-to-focus rectangle (professional corner brackets, color = real AF state)
         val fx = focusX.coerceIn(0f, 1f) * w
         val fy = focusY.coerceIn(0f, 1f) * h
-        val r = 13.dp.toPx()
-        drawCircle(color = afColor, radius = r, center = Offset(fx, fy), style = Stroke(width = 1.6.dp.toPx()))
-        drawCircle(color = afColor, radius = 2.2.dp.toPx(), center = Offset(fx, fy))
+        val half = 34.dp.toPx()
+        drawBracketCorners(fx, fy, half, afColor, 2.dp.toPx())
+        drawCircle(color = afColor, radius = 2.dp.toPx(), center = Offset(fx, fy))
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBracketCorners(
+    cx: Float,
+    cy: Float,
+    half: Float,
+    color: Color,
+    strokeW: Float
+) {
+    val gap = half * 0.42f
+    drawLine(color, Offset(cx - half, cy - half), Offset(cx - half + gap, cy - half), strokeW, StrokeCap.Round)
+    drawLine(color, Offset(cx - half, cy - half), Offset(cx - half, cy - half + gap), strokeW, StrokeCap.Round)
+    drawLine(color, Offset(cx + half - gap, cy - half), Offset(cx + half, cy - half), strokeW, StrokeCap.Round)
+    drawLine(color, Offset(cx + half, cy - half), Offset(cx + half, cy - half + gap), strokeW, StrokeCap.Round)
+    drawLine(color, Offset(cx - half, cy + half - gap), Offset(cx - half, cy + half), strokeW, StrokeCap.Round)
+    drawLine(color, Offset(cx - half, cy + half), Offset(cx - half + gap, cy + half), strokeW, StrokeCap.Round)
+    drawLine(color, Offset(cx + half, cy + half - gap), Offset(cx + half, cy + half), strokeW, StrokeCap.Round)
+    drawLine(color, Offset(cx + half - gap, cy + half), Offset(cx + half, cy + half), strokeW, StrokeCap.Round)
+}
+
+/**
+ * Cinema-style focus distance scale: NEAR (left) to FAR/infinity (right).
+ * Diopters map linearly; A/B triangles mark focus-pull points and the tall
+ * bar is the current focus distance. Tap anywhere to scrub manual focus.
+ */
+@Composable
+fun FocusScaleBar(
+    currentDiopters: Float,
+    maxDiopters: Float,
+    pointA: Float?,
+    pointB: Float?,
+    enabled: Boolean,
+    onScrub: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val max = maxDiopters.coerceAtLeast(0f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .pointerInput(enabled, max) {
+                if (!enabled || max <= 0f) return@pointerInput
+                detectTapGestures { offset ->
+                    val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onScrub((1f - fraction) * max)
+                }
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val midY = h * 0.52f
+            val edge = 10.dp.toPx()
+            fun xFor(d: Float): Float {
+                val f = if (max > 0f) 1f - (d.coerceIn(0f, max) / max) else 1f
+                return edge + f * (w - edge * 2f)
+            }
+
+            drawLine(
+                LumicamColors.LineStrong,
+                Offset(edge, midY), Offset(w - edge, midY),
+                strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round
+            )
+
+            val labelPaint = android.graphics.Paint().apply {
+                isAntiAlias = true
+                textSize = 9.dp.toPx()
+                textAlign = android.graphics.Paint.Align.CENTER
+                color = android.graphics.Color.rgb(176, 176, 184)
+            }
+            val ticks = listOf(
+                0f to "∞", 0.1f to "10m", 0.2f to "5m",
+                0.5f to "2m", 1f to "1m", 2f to "0.5m"
+            )
+            ticks.forEach { (d, label) ->
+                if (max > 0f && d <= max) {
+                    val x = xFor(d)
+                    drawLine(
+                        Color.White.copy(alpha = 0.45f),
+                        Offset(x, midY - 4.dp.toPx()), Offset(x, midY + 4.dp.toPx()),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                    drawContext.canvas.nativeCanvas.drawText(label, x, midY + 17.dp.toPx(), labelPaint)
+                }
+            }
+
+            labelPaint.textAlign = android.graphics.Paint.Align.LEFT
+            drawContext.canvas.nativeCanvas.drawText("NEAR", edge, midY - 9.dp.toPx(), labelPaint)
+            labelPaint.textAlign = android.graphics.Paint.Align.RIGHT
+            drawContext.canvas.nativeCanvas.drawText("FAR", w - edge, midY - 9.dp.toPx(), labelPaint)
+
+            fun marker(diopters: Float?, label: String, color: Color) {
+                if (diopters == null || max <= 0f) return
+                val x = xFor(diopters)
+                val y = h - 4.dp.toPx()
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(x - 5.dp.toPx(), y - 8.dp.toPx())
+                    lineTo(x + 5.dp.toPx(), y - 8.dp.toPx())
+                    lineTo(x, y)
+                    close()
+                }
+                drawPath(path, color)
+                val p = android.graphics.Paint().apply {
+                    isAntiAlias = true
+                    textSize = 9.dp.toPx()
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    this.color = color.toArgb()
+                    isFakeBoldText = true
+                }
+                drawContext.canvas.nativeCanvas.drawText(label, x, midY - 9.dp.toPx(), p)
+            }
+            marker(pointA, "A", LumicamColors.Amber)
+            marker(pointB, "B", Color.White)
+
+            if (max > 0f) {
+                val cx = xFor(currentDiopters)
+                drawLine(
+                    LumicamColors.Cyan,
+                    Offset(cx, midY - 10.dp.toPx()), Offset(cx, midY + 10.dp.toPx()),
+                    strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round
+                )
+            }
+        }
     }
 }
 

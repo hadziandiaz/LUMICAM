@@ -54,6 +54,7 @@ import com.lumicam.camera.video.VideoFrameRate
 import com.lumicam.camera.video.VideoResolution
 import com.lumicam.processing.stabilization.StabilizationMode
 import com.lumicam.ui.components.AfOverlay
+import com.lumicam.ui.components.FocusScaleBar
 import com.lumicam.ui.components.ProPanel
 import com.lumicam.ui.components.SectionTitle
 import com.lumicam.ui.components.SegmentedControl
@@ -119,6 +120,23 @@ fun CinemaScreen() {
         settings.afMode == AfMode.MF -> LumicamColors.Yellow
         else -> Color.White
     }
+
+    val maxDiopters = capabilities.minimumFocusDiopters.coerceAtLeast(0f)
+    val currentFocusDiopters = if (settings.afMode == AfMode.MF) {
+        settings.focusDiopters
+    } else {
+        telemetry.focusDistanceDiopters ?: settings.focusDiopters
+    }
+    val meteredReference = cameraManager.getMeteredReference()
+    val manualEvOffset: Float? =
+        if (settings.manualExposure && meteredReference != null) {
+            ExposureFormat.evOffset(
+                settings.iso, settings.shutterNs,
+                meteredReference.first, meteredReference.second
+            )
+        } else {
+            null
+        }
 
     Box(
         modifier = Modifier
@@ -232,6 +250,29 @@ fun CinemaScreen() {
                 color = if (settings.audioEnabled) LumicamColors.Amber else LumicamColors.TextDim,
                 modifier = Modifier.padding(top = 4.dp)
             )
+            if (manualEvOffset != null) {
+                val offset = manualEvOffset
+                val evColor = when {
+                    kotlin.math.abs(offset) < 0.35f -> LumicamColors.Green
+                    kotlin.math.abs(offset) < 2f -> LumicamColors.Amber
+                    else -> LumicamColors.Red
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF121215).copy(alpha = 0.85f))
+                        .border(1.dp, evColor, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "EV %+.1f".format(offset),
+                        color = evColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
         }
 
         if (showPanel) {
@@ -261,8 +302,8 @@ fun CinemaScreen() {
             }
         }
 
-        // Zoom presets
-        Row(
+        // Zoom presets (hidden while the settings panel is open)
+        if (!showPanel) Row(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 10.dp)
@@ -293,6 +334,44 @@ fun CinemaScreen() {
                             fontFamily = FontFamily.Monospace
                         )
                     }
+                }
+            }
+        }
+
+        // Focus distance scale (NEAR–FAR) with A/B pull points
+        if (maxDiopters > 0f && !showPanel) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 118.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TechLabel("FOCUS", modifier = Modifier.weight(1f))
+                    TechValue(ExposureFormat.focusMeters(currentFocusDiopters), color = LumicamColors.Cyan)
+                }
+                FocusScaleBar(
+                    currentDiopters = currentFocusDiopters,
+                    maxDiopters = maxDiopters,
+                    pointA = focusA,
+                    pointB = focusB,
+                    enabled = true,
+                    onScrub = { diopters ->
+                        applySettings(settings.copy(afMode = AfMode.MF, focusDiopters = diopters))
+                    }
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MonitoringChip("SET A", false) { focusA = currentFocusDiopters }
+                    MonitoringChip("SET B", false) { focusB = currentFocusDiopters }
+                    MonitoringChip("PULL", false) {
+                        applySettings(settings.copy(afMode = AfMode.MF))
+                        cameraManager.startFocusPull(focusA, focusB, (pullSeconds * 1000f).toLong())
+                    }
+                    MonitoringChip("STOP", false) { cameraManager.stopFocusPull() }
                 }
             }
         }

@@ -12,7 +12,7 @@ Status legend: `[x]` done in this overhaul, `[~]` limited by hardware/platform,
 ## Phase 2 — Professional UI shell
 
 - [x] Black/graphite theme, white technical text, amber selection.
-- [x] PHOTO / VIDEO / COLOR / GALLERY navigation.
+- [x] PHOTO / VIDEO / GALLERY navigation (photo editing lives in Gallery detail).
 - [x] Compact viewfinder-first layout, no Liquid Glass.
 - [x] Shared components: segmented control, value slider, tech text, panels, overlays.
 - [ ] Full device visual QA on the POCO.

@@ -180,6 +180,10 @@ class CameraManager(private val context: Context) {
     private var videoSettings = ProVideoSettings()
     private var capabilities = DeviceCapabilities()
     private var lastMeteredIso: Int? = null
+    // Last exposure reported while AE was automatic; used as the manual-mode
+    // EV reference so users get exposure feedback when the preview goes dark.
+    @Volatile private var lastAutoIso: Int? = null
+    @Volatile private var lastAutoExposureNs: Long = 0L
     private var telemetryLastAt = 0L
 
     // Capture jobs
@@ -533,6 +537,15 @@ class CameraManager(private val context: Context) {
                 val ae = result.get(CaptureResult.CONTROL_AE_STATE)
                 val focusDistance = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
                 if (iso != null) lastMeteredIso = iso
+                val exposureIsManual = if (activeUseCase == ActiveUseCase.VIDEO) {
+                    videoSettings.manualExposure
+                } else {
+                    photoSettings.isManualExposure
+                }
+                if (!exposureIsManual && iso != null && exposure != null && exposure > 0L) {
+                    lastAutoIso = iso
+                    lastAutoExposureNs = exposure
+                }
                 val now = SystemClock.elapsedRealtime()
                 if (now - telemetryLastAt >= 120L) {
                     telemetryLastAt = now
@@ -767,6 +780,12 @@ class CameraManager(private val context: Context) {
     fun getVideoSettings(): ProVideoSettings = videoSettings
 
     fun getDeviceCapabilities(): DeviceCapabilities = capabilities
+
+    /** Last auto-metered (ISO, exposure ns) pair, or null if never metered. */
+    fun getMeteredReference(): Pair<Int, Long>? {
+        val iso = lastAutoIso
+        return if (iso != null && lastAutoExposureNs > 0L) iso to lastAutoExposureNs else null
+    }
 
     fun setOnTelemetry(callback: (CameraTelemetry) -> Unit) {
         onTelemetry = callback

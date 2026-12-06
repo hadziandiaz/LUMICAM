@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumicam.camera.permissions.CameraPermissionManager
 import com.lumicam.processing.color.ColorGradeSettings
-import com.lumicam.ui.color.ColorScreen
 import com.lumicam.ui.gallery.GalleryScreen
 import com.lumicam.ui.photo.PhotoScreen
 import com.lumicam.ui.theme.LumicamColors
@@ -42,11 +41,10 @@ import com.lumicam.ui.video.CinemaScreen
 enum class AppSection(val label: String) {
     PHOTO("PHOTO"),
     VIDEO("VIDEO"),
-    COLOR("COLOR"),
     GALLERY("GALLERY")
 }
 
-/** Shared holder so the COLOR grade can be applied by the next photo capture. */
+/** Shared holder so a gallery grade can be applied by the next photo capture. */
 class CaptureGradeStore {
     var grade: ColorGradeSettings? by mutableStateOf(null)
 }
@@ -91,11 +89,10 @@ fun LumicamApp() {
                         captureGrade = gradeStore.grade
                     )
                     AppSection.VIDEO -> CinemaScreen()
-                    AppSection.COLOR -> ColorScreen(
-                        onApplyToCamera = { gradeStore.grade = it },
+                    AppSection.GALLERY -> GalleryScreen(
+                        onApplyGrade = { gradeStore.grade = it },
                         onOpenCamera = { section = AppSection.PHOTO }
                     )
-                    AppSection.GALLERY -> GalleryScreen()
                 }
             }
         }

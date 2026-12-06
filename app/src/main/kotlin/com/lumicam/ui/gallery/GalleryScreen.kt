@@ -54,6 +54,8 @@ import com.lumicam.gallery.core.MediaScanner
 import com.lumicam.gallery.data.MediaItem
 import com.lumicam.gallery.data.MediaType
 import com.lumicam.gallery.data.SortOrder
+import com.lumicam.processing.color.ColorGradeSettings
+import com.lumicam.ui.color.ColorScreen
 import com.lumicam.ui.components.SegmentedControl
 import com.lumicam.ui.components.TechLabel
 import com.lumicam.ui.components.TechValue
@@ -63,7 +65,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun GalleryScreen() {
+fun GalleryScreen(
+    onApplyGrade: (ColorGradeSettings) -> Unit = {},
+    onOpenCamera: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scanner = remember { MediaScanner(context.contentResolver) }
@@ -73,6 +78,22 @@ fun GalleryScreen() {
     var filterIndex by remember { mutableStateOf(0) } // 0 all, 1 photos, 2 videos
     var selected by remember { mutableStateOf<MediaItem?>(null) }
     var confirmDelete by remember { mutableStateOf<MediaItem?>(null) }
+    var editingUri by remember { mutableStateOf<Uri?>(null) }
+
+    val editing = editingUri
+    if (editing != null) {
+        BackHandler { editingUri = null }
+        ColorScreen(
+            onApplyToCamera = onApplyGrade,
+            onOpenCamera = {
+                editingUri = null
+                onOpenCamera()
+            },
+            initialUri = editing,
+            onBack = { editingUri = null }
+        )
+        return
+    }
 
     suspend fun refresh() {
         loading = true
@@ -190,7 +211,12 @@ fun GalleryScreen() {
                 item = item,
                 onBack = { selected = null },
                 onShare = { shareItem(context, item) },
-                onDelete = { confirmDelete = item }
+                onDelete = { confirmDelete = item },
+                onEdit = if (item.type == MediaType.PHOTO) {
+                    { editingUri = item.uri }
+                } else {
+                    null
+                }
             )
         }
 
@@ -231,7 +257,8 @@ private fun MediaDetail(
     item: MediaItem,
     onBack: () -> Unit,
     onShare: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onEdit: (() -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -296,6 +323,9 @@ private fun MediaDetail(
 
         Spacer(modifier = Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (onEdit != null) {
+                ActionBox("EDIT", LumicamColors.Amber, LumicamColors.AmberOn, Modifier.weight(1f), onEdit)
+            }
             ActionBox("SHARE", LumicamColors.Amber, LumicamColors.AmberOn, Modifier.weight(1f), onShare)
             ActionBox("DELETE", Color(0xFF2A0D0D), LumicamColors.Red, Modifier.weight(1f), onDelete)
         }

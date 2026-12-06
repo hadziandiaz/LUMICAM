@@ -132,6 +132,20 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
         else -> Color.White
     }
 
+    val afText = when {
+        settings.afMode == AfMode.MF -> "MF"
+        else -> "${settings.afMode.label} ${telemetry.afLabel}"
+    }
+
+    // Manual exposure feedback: offset vs the last auto-metered exposure.
+    val meteredReference = cameraManager.getMeteredReference()
+    val manualEvOffset: Float? = if (settings.isManualExposure && meteredReference != null) {
+        val iso = if (settings.mode == PhotoMode.M) settings.iso else meteredReference.first
+        ExposureFormat.evOffset(iso, settings.shutterNs, meteredReference.first, meteredReference.second)
+    } else {
+        null
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -198,7 +212,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = telemetry.afLabel,
+                        text = afText,
                         color = afColor,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -261,6 +275,29 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             TechChip("GRID", showGrid) { showGrid = !showGrid }
             TechChip("GUIDE", showGuides) { showGuides = !showGuides }
             TechChip("AF PTS", showAfPoints) { showAfPoints = !showAfPoints }
+            if (manualEvOffset != null) {
+                val offset = manualEvOffset
+                val evColor = when {
+                    kotlin.math.abs(offset) < 0.35f -> LumicamColors.Green
+                    kotlin.math.abs(offset) < 2f -> LumicamColors.Amber
+                    else -> LumicamColors.Red
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF121215).copy(alpha = 0.85f))
+                        .border(1.dp, evColor, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "EV %+.1f".format(offset),
+                        color = evColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
         }
 
         if (showPanel) {
@@ -293,8 +330,8 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             }
         }
 
-        // Zoom presets
-        Row(
+        // Zoom presets (hidden while the settings panel is open)
+        if (!showPanel) Row(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 10.dp),

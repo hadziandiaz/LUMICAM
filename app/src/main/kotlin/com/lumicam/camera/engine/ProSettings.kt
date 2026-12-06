@@ -140,7 +140,7 @@ data class CameraTelemetry(
             CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN -> "SCANNING"
             CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN -> "SEARCHING"
             CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> "NO FOCUS"
-            CaptureResult.CONTROL_AF_STATE_INACTIVE -> "MF"
+            CaptureResult.CONTROL_AF_STATE_INACTIVE -> "READY"
             else -> "AF"
         }
 }
@@ -155,20 +155,21 @@ data class RecordingStats(
 )
 
 object ExposureFormat {
-    /** Common cinema/photo shutter values in nanoseconds. */
+    /** Common cinema/photo shutter values in nanoseconds, fastest to slowest. */
     val shutterPresetsNs: List<Long> = listOf(
+        1_000_000L,     // 1/1000
+        2_500_000L,     // 1/400
+        5_000_000L,     // 1/200
         8_333_333L,     // 1/120
+        10_000_000L,    // 1/100
         11_111_111L,    // 1/90
+        15_625_000L,    // 1/64
         16_666_667L,    // 1/60
         20_833_333L,    // 1/48
         24_000_000L,    // ~1/41.7
         33_333_333L,    // 1/30
         41_666_667L,    // 1/24
-        15_625_000L,    // 1/64
-        10_000_000L,    // 1/100
-        5_000_000L,     // 1/200
-        2_500_000L,     // 1/400
-        1_000_000L,     // 1/1000
+        125_000_000L,   // 1/8
         250_000_000L    // 0.25 s
     )
 
@@ -191,6 +192,17 @@ object ExposureFormat {
         val value = evStep * steps
         val sign = if (value > 0) "+" else ""
         return "$sign%.1f EV".format(value)
+    }
+
+    /**
+     * Exposure offset (stops) of a manual ISO/shutter pair against the last
+     * auto-metered pair. Positive means brighter than the metered exposure.
+     */
+    fun evOffset(manualIso: Int, manualNs: Long, meterIso: Int, meterNs: Long): Float {
+        if (manualIso <= 0 || meterIso <= 0 || manualNs <= 0L || meterNs <= 0L) return 0f
+        val ratio = manualIso.toDouble() * manualNs.toDouble() /
+            (meterIso.toDouble() * meterNs.toDouble())
+        return kotlin.math.log2(ratio).toFloat()
     }
 
     fun focusMeters(diopters: Float): String {
