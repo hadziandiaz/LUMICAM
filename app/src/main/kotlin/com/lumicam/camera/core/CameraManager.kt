@@ -1089,7 +1089,7 @@ class CameraManager(private val context: Context) {
             val range = capabilities.evIndexRange
             val step = capabilities.evStep.takeIf { it > 0.0001f } ?: (1f / 3f)
             for (ev in listOf(-2f, 0f, 2f)) {
-                val index = (ev / step).roundToInt().coerceIn(range.lower, range.upper)
+                val index = (ev / step).roundToInt().coerceIn(range.first, range.last)
                 camera?.cameraControl?.setExposureCompensationIndex(index)
                 delay(450)
                 frames += captureToTempFile(filename("HDR", "jpg"))
