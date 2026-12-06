@@ -79,6 +79,7 @@ fun ColorScreen(
     onApplyToCamera: (ColorGradeSettings) -> Unit,
     onOpenCamera: () -> Unit,
     initialUri: Uri? = null,
+    initialName: String? = null,
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -106,7 +107,9 @@ fun ColorScreen(
                 source?.recycle()
                 source = bitmap
                 preview = bitmap
-                sourceName = uri.lastPathSegment?.substringAfterLast('/') ?: "Image"
+                sourceName = initialName
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.any { c -> c.isLetter() } }
+                    ?: "Image"
             } else {
                 Toast.makeText(context, "Could not decode image", Toast.LENGTH_SHORT).show()
             }

@@ -79,18 +79,27 @@ fun GalleryScreen(
     var selected by remember { mutableStateOf<MediaItem?>(null) }
     var confirmDelete by remember { mutableStateOf<MediaItem?>(null) }
     var editingUri by remember { mutableStateOf<Uri?>(null) }
+    var editingName by remember { mutableStateOf<String?>(null) }
 
     val editing = editingUri
     if (editing != null) {
-        BackHandler { editingUri = null }
+        BackHandler {
+            editingUri = null
+            editingName = null
+        }
         ColorScreen(
             onApplyToCamera = onApplyGrade,
             onOpenCamera = {
                 editingUri = null
+                editingName = null
                 onOpenCamera()
             },
             initialUri = editing,
-            onBack = { editingUri = null }
+            initialName = editingName,
+            onBack = {
+                editingUri = null
+                editingName = null
+            }
         )
         return
     }
@@ -213,7 +222,10 @@ fun GalleryScreen(
                 onShare = { shareItem(context, item) },
                 onDelete = { confirmDelete = item },
                 onEdit = if (item.type == MediaType.PHOTO) {
-                    { editingUri = item.uri }
+                    {
+                        editingUri = item.uri
+                        editingName = item.name
+                    }
                 } else {
                     null
                 }
