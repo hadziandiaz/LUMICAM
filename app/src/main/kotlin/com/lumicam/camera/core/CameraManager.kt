@@ -33,10 +33,13 @@ import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -186,6 +189,19 @@ class CameraManager(private val context: Context) {
     @Volatile private var lastAutoExposureNs: Long = 0L
     private var telemetryLastAt = 0L
 
+    // Optional low-resolution analysis (histogram / focus peaking / LUT preview frame).
+    private var analysisEnabled = false
+    private var analysisAvailable = false
+    private var histogramEnabled = false
+    private var peakingEnabled = false
+    private var lutPreviewEnabled = false
+    private var onHistogram: ((FloatArray) -> Unit)? = null
+    private var onPeakingData: ((FloatArray, Int, Int) -> Unit)? = null
+    private var onLutPreviewFrame: ((Bitmap) -> Unit)? = null
+    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var lastAnalysisAt = 0L
+    private var lastLutFrameAt = 0L
+
     // Capture jobs
     private var captureJob: Job? = null
     private var focusPullJob: Job? = null
@@ -269,30 +285,58 @@ class CameraManager(private val context: Context) {
         softEis.setFrontCamera(isFrontCameraActive())
         applySoftEis()
 
+        val analysis = buildAnalysisUseCase()
         try {
             cameraProvider?.unbindAll()
+            val useCases = mutableListOf<UseCase>(preview, capture)
+            analysis?.let { useCases.add(it) }
             camera = cameraProvider?.bindToLifecycle(
                 lifecycleOwner,
                 cameraSelector,
-                preview,
-                capture
+                *useCases.toTypedArray()
             )
+            analysisAvailable = analysis != null
             capabilities = detectCapabilities()
             applyLiveControls()
             applyExposureCompensation()
             onCameraReady?.invoke()
         } catch (exc: Exception) {
-            camera = null
-            imageCapture = null
-            Log.e(TAG, "Photo bind failed", exc)
-            onPhotoError?.invoke("Failed to bind camera: ${exc.message}")
+            if (analysis != null) {
+                // Analysis combination unsupported on this device; retry without it.
+                Log.w(TAG, "Photo bind with analysis failed, retrying without", exc)
+                analysisAvailable = false
+                try {
+                    cameraProvider?.unbindAll()
+                    camera = cameraProvider?.bindToLifecycle(
+                        lifecycleOwner,
+                        cameraSelector,
+                        preview,
+                        capture
+                    )
+                    capabilities = detectCapabilities()
+                    applyLiveControls()
+                    applyExposureCompensation()
+                    onCameraReady?.invoke()
+                } catch (retryExc: Exception) {
+                    camera = null
+                    imageCapture = null
+                    Log.e(TAG, "Photo bind failed", retryExc)
+                    onPhotoError?.invoke("Failed to bind camera: ${retryExc.message}")
+                }
+            } else {
+                camera = null
+                imageCapture = null
+                Log.e(TAG, "Photo bind failed", exc)
+                onPhotoError?.invoke("Failed to bind camera: ${exc.message}")
+            }
         }
     }
 
     private fun bindVideoMode(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
-        allowFpsTarget: Boolean = true
+        allowFpsTarget: Boolean = true,
+        useAnalysis: Boolean = analysisEnabled
     ) {
         activeUseCase = ActiveUseCase.VIDEO
         val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
@@ -332,16 +376,19 @@ class CameraManager(private val context: Context) {
         softEis.setFrontCamera(isFrontCameraActive())
         applySoftEis()
 
+        val analysis = if (useAnalysis) buildAnalysisUseCase() else null
         try {
             cameraProvider?.unbindAll()
             imageCapture = null
             videoCapture = video
+            val useCases = mutableListOf<UseCase>(preview, video)
+            analysis?.let { useCases.add(it) }
             camera = cameraProvider?.bindToLifecycle(
                 lifecycleOwner,
                 cameraSelector,
-                preview,
-                video
+                *useCases.toTypedArray()
             )
+            analysisAvailable = analysis != null
             capabilities = detectCapabilities()
             applyLiveControls(videoFpsOverride = videoSettings.frameRate.fps)
             applyExposureCompensation()
@@ -350,12 +397,20 @@ class CameraManager(private val context: Context) {
             camera = null
             videoCapture = null
             Log.e(TAG, "Video bind failed", exc)
-            if (allowFpsTarget) {
-                // Some devices reject an explicit AE target FPS range. Retry without it.
-                bindVideoMode(lifecycleOwner, previewView, allowFpsTarget = false)
-            } else {
-                onVideoError?.invoke("Failed to bind video camera: ${exc.message}")
-                bindPhotoMode(lifecycleOwner, previewView)
+            when {
+                analysis != null -> {
+                    // Retry without analysis (unsupported combination on this device).
+                    analysisAvailable = false
+                    bindVideoMode(lifecycleOwner, previewView, allowFpsTarget, useAnalysis = false)
+                }
+                allowFpsTarget -> {
+                    // Some devices reject an explicit AE target FPS range. Retry without it.
+                    bindVideoMode(lifecycleOwner, previewView, allowFpsTarget = false, useAnalysis = false)
+                }
+                else -> {
+                    onVideoError?.invoke("Failed to bind video camera: ${exc.message}")
+                    bindPhotoMode(lifecycleOwner, previewView)
+                }
             }
         }
     }
@@ -477,10 +532,10 @@ class CameraManager(private val context: Context) {
             val flash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) ?: false
             val raw = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
                 ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) ?: false
-            val videoStab = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
-                ?.any { it != CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF } ?: false
-            val opticalStab = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-                ?.any { it != CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF } ?: false
+            val videoStabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)?.toList() ?: emptyList()
+            val videoStab = videoStabModes.any { it != CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF }
+            val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.toList() ?: emptyList()
+            val opticalStab = oisModes.any { it != CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF }
             val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val photoSizes = streamMap?.getOutputSizes(ImageFormat.JPEG)
                 ?.map { it.width to it.height } ?: emptyList()
@@ -505,7 +560,9 @@ class CameraManager(private val context: Context) {
                 hasFlash = flash,
                 hasRaw = raw,
                 hasVideoStabilization = videoStab,
+                videoStabilizationModes = videoStabModes,
                 hasOpticalStabilization = opticalStab,
+                oisModes = oisModes,
                 maxZoom = zoomState?.maxZoomRatio ?: 1f,
                 minZoom = zoomState?.minZoomRatio ?: 1f,
                 focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.toList() ?: emptyList(),
@@ -563,6 +620,161 @@ class CameraManager(private val context: Context) {
                 Log.w(TAG, "Capture telemetry read failed", exc)
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // Low-resolution analysis: histogram, focus peaking, LUT preview frame
+    // ---------------------------------------------------------------------
+
+    private fun buildAnalysisUseCase(): ImageAnalysis? {
+        if (!analysisEnabled) return null
+        return try {
+            ImageAnalysis.Builder()
+                .setTargetResolution(Size(640, 480))
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                .setBackpressure(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+                .also { it.setAnalyzer(analysisExecutor, frameAnalyzer) }
+        } catch (exc: Exception) {
+            Log.w(TAG, "Analysis use case build failed", exc)
+            null
+        }
+    }
+
+    private val frameAnalyzer = ImageAnalysis.Analyzer { image ->
+        try {
+            processAnalysisFrame(image)
+        } catch (exc: Exception) {
+            Log.w(TAG, "Analysis frame failed", exc)
+        } finally {
+            image.close()
+        }
+    }
+
+    private fun processAnalysisFrame(image: ImageProxy) {
+        val now = SystemClock.elapsedRealtime()
+        if ((histogramEnabled || peakingEnabled) && now - lastAnalysisAt >= 120L) {
+            lastAnalysisAt = now
+            val yPlane = image.planes[0]
+            val buffer = yPlane.buffer.duplicate()
+            val width = image.width
+            val height = image.height
+            val rowStride = yPlane.rowStride
+            val pixelStride = yPlane.pixelStride
+
+            fun yAt(x: Int, y: Int): Int {
+                val cx = x.coerceIn(0, width - 1)
+                val cy = y.coerceIn(0, height - 1)
+                return buffer.get(cy * rowStride + cx * pixelStride).toInt() and 0xFF
+            }
+
+            if (histogramEnabled) {
+                val bins = FloatArray(32)
+                var y = 0
+                while (y < height) {
+                    var x = 0
+                    while (x < width) {
+                        bins[yAt(x, y) shr 3] += 1f
+                        x += 4
+                    }
+                    y += 4
+                }
+                var max = 0f
+                for (b in bins) if (b > max) max = b
+                if (max > 0f) for (i in bins.indices) bins[i] /= max
+                mainExecutor.execute { onHistogram?.invoke(bins) }
+            }
+
+            if (peakingEnabled) {
+                val cols = 48
+                val rows = 36
+                val scores = FloatArray(cols * rows)
+                for (r in 0 until rows) {
+                    val cy = ((r + 0.5f) / rows * height).toInt()
+                    for (c in 0 until cols) {
+                        val cx = ((c + 0.5f) / cols * width).toInt()
+                        val gx = kotlin.math.abs(yAt(cx + 2, cy) - yAt(cx - 2, cy))
+                        val gy = kotlin.math.abs(yAt(cx, cy + 2) - yAt(cx, cy - 2))
+                        scores[r * cols + c] = (gx + gy) / 510f
+                    }
+                }
+                mainExecutor.execute { onPeakingData?.invoke(scores, cols, rows) }
+            }
+        }
+
+        if (lutPreviewEnabled && cubeLut != null && now - lastLutFrameAt >= 700L) {
+            lastLutFrameAt = now
+            val frame = yuvToBitmap(image, 320)
+            if (frame != null) {
+                cubeLut?.applyToBitmap(frame, lutAmount)
+                mainExecutor.execute { onLutPreviewFrame?.invoke(frame) }
+            }
+        }
+    }
+
+    private fun yuvToBitmap(image: ImageProxy, targetWidth: Int): Bitmap? {
+        val width = image.width
+        val height = image.height
+        if (width <= 0 || height <= 0) return null
+        val step = maxOf(1, width / targetWidth)
+        val outWidth = width / step
+        val outHeight = height / step
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+        val yBuf = yPlane.buffer.duplicate()
+        val uBuf = uPlane.buffer.duplicate()
+        val vBuf = vPlane.buffer.duplicate()
+        val pixels = IntArray(outWidth * outHeight)
+        for (oy in 0 until outHeight) {
+            val sy = oy * step
+            for (ox in 0 until outWidth) {
+                val sx = ox * step
+                val yv = yBuf.get(sy * yPlane.rowStride + sx * yPlane.pixelStride).toInt() and 0xFF
+                val uIndex = (sy / 2) * uPlane.rowStride + (sx / 2) * uPlane.pixelStride
+                val vIndex = (sy / 2) * vPlane.rowStride + (sx / 2) * vPlane.pixelStride
+                val c = yv - 16
+                val d = (uBuf.get(uIndex).toInt() and 0xFF) - 128
+                val e = (vBuf.get(vIndex).toInt() and 0xFF) - 128
+                val r = ((298 * c + 409 * e + 128) shr 8).coerceIn(0, 255)
+                val g = ((298 * c - 100 * d - 208 * e + 128) shr 8).coerceIn(0, 255)
+                val b = ((298 * c + 516 * d + 128) shr 8).coerceIn(0, 255)
+                pixels[oy * outWidth + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(pixels, 0, outWidth, 0, 0, outWidth, outHeight)
+        return bitmap
+    }
+
+    fun setHistogramEnabled(enabled: Boolean) {
+        histogramEnabled = enabled
+        ensureAnalysisBinding()
+    }
+
+    fun setPeakingEnabled(enabled: Boolean) {
+        peakingEnabled = enabled
+        ensureAnalysisBinding()
+    }
+
+    fun setLutPreviewEnabled(enabled: Boolean) {
+        lutPreviewEnabled = enabled
+        ensureAnalysisBinding()
+    }
+
+    fun isAnalysisAvailable(): Boolean = analysisAvailable
+
+    fun setOnHistogram(callback: (FloatArray) -> Unit) { onHistogram = callback }
+
+    fun setOnPeakingData(callback: (FloatArray, Int, Int) -> Unit) { onPeakingData = callback }
+
+    fun setOnLutPreviewFrame(callback: (Bitmap) -> Unit) { onLutPreviewFrame = callback }
+
+    private fun ensureAnalysisBinding() {
+        val want = histogramEnabled || peakingEnabled || lutPreviewEnabled
+        if (want == analysisEnabled) return
+        analysisEnabled = want
+        if (activeUseCase == ActiveUseCase.VIDEO) rebindVideoModeInternal() else rebindPhotoModeInternal()
     }
 
     private fun applyLiveControls(
@@ -1580,6 +1792,7 @@ class CameraManager(private val context: Context) {
         videoCapture = null
         managerScope.cancel()
         cameraExecutor.shutdown()
+        analysisExecutor.shutdown()
     }
 
     // ---------------------------------------------------------------------

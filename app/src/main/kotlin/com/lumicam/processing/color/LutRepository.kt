@@ -19,8 +19,23 @@ data class LutEntry(
  */
 class LutRepository(private val context: Context) {
 
+    private val prefs: android.content.SharedPreferences =
+        context.getSharedPreferences("lumicam_luts", Context.MODE_PRIVATE)
+
     private val lutsDir: File
         get() = File(context.filesDir, "luts").apply { mkdirs() }
+
+    fun favorites(): Set<String> =
+        prefs.getStringSet("favorites", emptySet()) ?: emptySet()
+
+    fun isFavorite(name: String): Boolean = favorites().contains(name)
+
+    fun toggleFavorite(name: String): Set<String> {
+        val current = favorites().toMutableSet()
+        if (current.contains(name)) current.remove(name) else current.add(name)
+        prefs.edit().putStringSet("favorites", current).apply()
+        return current
+    }
 
     fun list(): List<LutEntry> {
         val files = lutsDir.listFiles { file -> file.isFile && file.name.endsWith(".cube", true) }
@@ -64,7 +79,16 @@ class LutRepository(private val context: Context) {
         }
     }
 
-    fun delete(entry: LutEntry): Boolean = runCatching { entry.file.delete() }.getOrDefault(false)
+    fun delete(entry: LutEntry): Boolean {
+        val deleted = runCatching { entry.file.delete() }.getOrDefault(false)
+        if (deleted) {
+            val current = favorites().toMutableSet()
+            if (current.remove(entry.name)) {
+                prefs.edit().putStringSet("favorites", current).apply()
+            }
+        }
+        return deleted
+    }
 
     private fun queryDisplayName(uri: Uri): String? {
         return try {

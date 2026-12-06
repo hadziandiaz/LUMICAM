@@ -1,7 +1,10 @@
 package com.lumicam.ui.photo
 
+import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,21 +62,35 @@ import com.lumicam.camera.engine.PhotoMode
 import com.lumicam.camera.engine.PhotoResolution
 import com.lumicam.camera.manual.WhiteBalanceMode
 import com.lumicam.processing.color.ColorGradeSettings
+import com.lumicam.processing.color.LutEntry
+import com.lumicam.processing.color.LutRepository
+import com.lumicam.processing.filters.CubeLut
+import com.lumicam.ui.color.LutSheetContent
 import com.lumicam.ui.components.AfOverlay
+import com.lumicam.ui.components.HistogramView
+import com.lumicam.ui.components.PeakingOverlay
 import com.lumicam.ui.components.ProPanel
 import com.lumicam.ui.components.SectionTitle
 import com.lumicam.ui.components.SegmentedControl
+import com.lumicam.ui.components.StripCell
 import com.lumicam.ui.components.TechLabel
 import com.lumicam.ui.components.TechValue
 import com.lumicam.ui.components.ToggleRow
 import com.lumicam.ui.components.ValueSlider
 import com.lumicam.ui.theme.LumicamColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class StripParam { ISO, SHUTTER, EV, WB, FOCUS, FRAME }
 
 @Composable
 fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = null) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val cameraManager = remember { CameraManager(context.applicationContext) }
+    val lutRepository = remember { LutRepository(context.applicationContext) }
 
     var settings by remember { mutableStateOf(PhotoCaptureSettings()) }
     var telemetry by remember { mutableStateOf(CameraTelemetry()) }
@@ -80,9 +98,17 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
     var focusX by remember { mutableStateOf(0.5f) }
     var focusY by remember { mutableStateOf(0.45f) }
     var showPanel by remember { mutableStateOf(false) }
+    var showLut by remember { mutableStateOf(false) }
+    var selectedParam by remember { mutableStateOf<StripParam?>(null) }
     var showGrid by remember { mutableStateOf(true) }
     var showGuides by remember { mutableStateOf(false) }
     var showAfPoints by remember { mutableStateOf(true) }
+    var histEnabled by remember { mutableStateOf(false) }
+    var peakEnabled by remember { mutableStateOf(false) }
+    var histogramBins by remember { mutableStateOf<FloatArray?>(null) }
+    var peakingScores by remember { mutableStateOf<FloatArray?>(null) }
+    var peakingCols by remember { mutableStateOf(0) }
+    var peakingRows by remember { mutableStateOf(0) }
     var maxZoom by remember { mutableStateOf(1f) }
     var minZoom by remember { mutableStateOf(1f) }
     var zoom by remember { mutableStateOf(1f) }
@@ -90,13 +116,47 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
     var countdown by remember { mutableStateOf<Int?>(null) }
     var rawSupported by remember { mutableStateOf(false) }
 
+    // LUT state (camera-level: preview thumbnail + applied to captured JPEG)
+    var lutEntries by remember { mutableStateOf<List<LutEntry>>(emptyList()) }
+    var lutFavorites by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var loadedLut by remember { mutableStateOf<CubeLut?>(null) }
+    var activeLutName by remember { mutableStateOf<String?>(null) }
+    var lutEnabled by remember { mutableStateOf(false) }
+    var lutIntensity by remember { mutableStateOf(1f) }
+    var lutPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
     DisposableEffect(cameraManager) {
-        onDispose { cameraManager.shutdown() }
+        onDispose {
+            cameraManager.setHistogramEnabled(false)
+            cameraManager.setPeakingEnabled(false)
+            cameraManager.setLutPreviewEnabled(false)
+            cameraManager.shutdown()
+        }
     }
 
     fun applySettings(next: PhotoCaptureSettings) {
         settings = next
         cameraManager.updatePhotoSettings(next)
+    }
+
+    fun applyLutEnabled(enabled: Boolean) {
+        lutEnabled = enabled
+        cameraManager.setCubeLut(if (enabled) loadedLut else null)
+        cameraManager.setLutAmount(lutIntensity)
+        cameraManager.setLutPreviewEnabled(enabled)
+    }
+
+    val lutImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                lutRepository.importFromUri(uri).onSuccess { entry ->
+                    lutEntries = lutRepository.list()
+                    Toast.makeText(context, "LUT imported: ${entry.name}", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, "LUT import failed: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     LaunchedEffect(captureGrade) {
@@ -122,6 +182,27 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
         cameraManager.setOnCountdown { value ->
             countdown = if (value > 0) value else null
         }
+        cameraManager.setOnHistogram { bins -> histogramBins = bins }
+        cameraManager.setOnPeakingData { scores, cols, rows ->
+            peakingScores = scores
+            peakingCols = cols
+            peakingRows = rows
+        }
+        cameraManager.setOnLutPreviewFrame { frame ->
+            val previous = lutPreviewBitmap
+            if (previous !== frame) previous?.recycle()
+            lutPreviewBitmap = frame
+        }
+    }
+
+    LaunchedEffect(histEnabled, peakEnabled, settings.afMode) {
+        cameraManager.setHistogramEnabled(histEnabled)
+        cameraManager.setPeakingEnabled(peakEnabled && settings.afMode == AfMode.MF)
+    }
+
+    LaunchedEffect(Unit) {
+        lutEntries = lutRepository.list()
+        lutFavorites = lutRepository.favorites()
     }
 
     val afColor = when {
@@ -137,7 +218,6 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
         else -> "${settings.afMode.label} ${telemetry.afLabel}"
     }
 
-    // Manual exposure feedback: offset vs the last auto-metered exposure.
     val meteredReference = cameraManager.getMeteredReference()
     val manualEvOffset: Float? = if (settings.isManualExposure && meteredReference != null) {
         val iso = if (settings.mode == PhotoMode.M) settings.iso else meteredReference.first
@@ -167,7 +247,6 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             modifier = Modifier.fillMaxSize()
         )
 
-        // Tap-to-focus surface + AF overlay
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -192,9 +271,13 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 showGuides = showGuides,
                 showAfPoints = showAfPoints
             )
+            val scores = peakingScores
+            if (peakEnabled && settings.afMode == AfMode.MF && scores != null && peakingCols > 0) {
+                PeakingOverlay(scores = scores, cols = peakingCols, rows = peakingRows)
+            }
         }
 
-        // Top technical bar
+        // Top status bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -218,6 +301,16 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace
                     )
+                    if (settings.rawEnabled) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (settings.rawJpeg) "RAW+JPEG" else "RAW",
+                            color = LumicamColors.Amber,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                 }
                 val isoText = telemetry.iso?.let { "ISO $it" }
                     ?: if (settings.isManualExposure) "ISO ${settings.iso}" else "ISO AUTO"
@@ -227,8 +320,11 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                     } else {
                         "1/60"
                     }
+                val focal = capabilities.focalLengths.firstOrNull()
+                val focalText = focal?.let { "%.0fmm".format(it) } ?: ""
                 Text(
-                    text = "$isoText  $shutterText  ${settings.aspect.label}",
+                    text = listOf(isoText, shutterText, settings.aspect.label, focalText)
+                        .filter { it.isNotEmpty() }.joinToString("  "),
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
@@ -267,7 +363,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             }
         }
 
-        // Monitoring toggles (top-left below bar)
+        // Monitoring + view options (left)
         Row(
             modifier = Modifier.padding(start = 10.dp, top = 56.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -300,20 +396,107 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             }
         }
 
+        // View options (right): histogram, peaking, LUT
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 10.dp, top = 56.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TechChip("HIST", histEnabled) { histEnabled = !histEnabled }
+            TechChip("PEAK", peakEnabled) { peakEnabled = !peakEnabled }
+            TechChip(
+                text = if (lutEnabled && activeLutName != null) "LOOK ON" else "LOOK",
+                selected = lutEnabled || showLut,
+                onClick = {
+                    showLut = !showLut
+                    if (showLut) selectedParam = null
+                }
+            )
+        }
+
+        val bins = histogramBins
+        if (histEnabled && bins != null) {
+            HistogramView(
+                bins = bins,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 10.dp, top = 92.dp)
+            )
+        }
+
         if (showPanel) {
             ProPanel(
-                title = "PHOTO SETTINGS",
+                title = "CAPTURE SETTINGS",
                 onClose = { showPanel = false },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 10.dp, vertical = 170.dp)
+                    .padding(horizontal = 10.dp, vertical = 210.dp)
             ) {
-                PhotoSettingsContent(
+                PhotoExtrasContent(
                     settings = settings,
                     capabilities = capabilities,
                     rawSupported = rawSupported,
-                    telemetryIso = telemetry.iso,
                     onChange = { applySettings(it) }
+                )
+            }
+        }
+
+        if (showLut) {
+            ProPanel(
+                title = "CAMERA LUT",
+                onClose = { showLut = false },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 10.dp, vertical = 210.dp)
+            ) {
+                LutSheetContent(
+                    entries = lutEntries,
+                    favorites = lutFavorites,
+                    activeName = activeLutName,
+                    intensity = lutIntensity,
+                    enabled = lutEnabled,
+                    previewBitmap = lutPreviewBitmap,
+                    note = "Applied to captured JPEGs",
+                    onToggleEnabled = { applyLutEnabled(it) },
+                    onSelect = { entry ->
+                        scope.launch {
+                            val loaded = lutRepository.load(entry)
+                            if (loaded != null) {
+                                loadedLut = loaded
+                                activeLutName = entry.name
+                                if (!lutEnabled) applyLutEnabled(true) else cameraManager.setCubeLut(loaded)
+                            } else {
+                                Toast.makeText(context, "LUT could not be parsed", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onSelectApple = {
+                        scope.launch {
+                            val loaded = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.assets.open("luts/Apple_Log2_Restore.cube").use { input ->
+                                        CubeLut.parse("Apple Log 2 Restore", input)
+                                    }
+                                }.getOrNull()
+                            }
+                            if (loaded != null) {
+                                loadedLut = loaded
+                                activeLutName = "Apple Log 2 Restore"
+                                if (!lutEnabled) applyLutEnabled(true) else cameraManager.setCubeLut(loaded)
+                            } else {
+                                Toast.makeText(context, "Apple Log LUT asset unavailable", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onIntensity = { value ->
+                        lutIntensity = value
+                        cameraManager.setLutAmount(value)
+                    },
+                    onToggleFavorite = { name ->
+                        lutFavorites = lutRepository.toggleFavorite(name)
+                    },
+                    onImport = { lutImporter.launch(arrayOf("*/*")) }
                 )
             }
         }
@@ -330,53 +513,127 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
             }
         }
 
-        // Zoom presets (hidden while the settings panel is open)
-        if (!showPanel) Row(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val presets = listOf(minZoom, 1.5f, 2f, 3f, 5f, maxZoom)
-                .filter { it <= maxZoom + 0.01f }
-                .distinctBy { kotlin.math.round(it * 10) }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                presets.forEach { preset ->
-                    val selected = kotlin.math.abs(zoom - preset) < 0.05f
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
-                            .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
-                            .clickable {
-                                zoom = preset
-                                cameraManager.setZoom(preset)
-                            }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "%.1fx".format(preset).removeSuffix(".0").let {
-                                if (it.endsWith("x") && preset == preset.toInt().toFloat()) "${preset.toInt()}x" else it
-                            },
-                            color = if (selected) LumicamColors.AmberOn else Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace
-                        )
+        // Zoom presets (hidden while panels are open)
+        if (!showPanel && !showLut && selectedParam == null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 10.dp)
+            ) {
+                val presets = listOf(minZoom, 1.5f, 2f, 3f, 5f, maxZoom)
+                    .filter { it <= maxZoom + 0.01f }
+                    .distinctBy { kotlin.math.round(it * 10) }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { preset ->
+                        val selected = kotlin.math.abs(zoom - preset) < 0.05f
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
+                                .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
+                                .clickable {
+                                    zoom = preset
+                                    cameraManager.setZoom(preset)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (preset == preset.toInt().toFloat()) "${preset.toInt()}x" else "%.1fx".format(preset),
+                                color = if (selected) LumicamColors.AmberOn else Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Bottom controls
+        // Bottom: adjustment area + manual strip + mode + shutter
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
+            val param = selectedParam
+            if (param != null) {
+                PhotoAdjustment(
+                    param = param,
+                    settings = settings,
+                    capabilities = capabilities,
+                    telemetryIso = telemetry.iso,
+                    onChange = { applySettings(it) },
+                    onClose = { selectedParam = null }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                StripCell(
+                    label = "ISO",
+                    value = when (settings.mode) {
+                        PhotoMode.AUTO, PhotoMode.P -> "AUTO"
+                        PhotoMode.S -> (telemetry.iso ?: settings.iso).toString()
+                        PhotoMode.M -> settings.iso.toString()
+                    },
+                    selected = selectedParam == StripParam.ISO,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = if (selectedParam == StripParam.ISO) null else StripParam.ISO }
+
+                StripCell(
+                    label = "SHUTTER",
+                    value = if (settings.mode == PhotoMode.AUTO || settings.mode == PhotoMode.P) {
+                        "AUTO"
+                    } else {
+                        ExposureFormat.shutterLabel(settings.shutterNs)
+                    },
+                    selected = selectedParam == StripParam.SHUTTER,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = if (selectedParam == StripParam.SHUTTER) null else StripParam.SHUTTER }
+
+                StripCell(
+                    label = "EV",
+                    value = "%+.1f".format(
+                        (capabilities.evStep.takeIf { it > 0f } ?: (1f / 6f)) * settings.evSteps
+                    ),
+                    selected = selectedParam == StripParam.EV,
+                    enabled = capabilities.evIndexRange.last > capabilities.evIndexRange.first,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = if (selectedParam == StripParam.EV) null else StripParam.EV }
+
+                StripCell(
+                    label = "WB",
+                    value = wbShort(settings.whiteBalance),
+                    selected = selectedParam == StripParam.WB,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = if (selectedParam == StripParam.WB) null else StripParam.WB }
+
+                StripCell(
+                    label = "FOCUS",
+                    value = if (settings.afMode == AfMode.MF) {
+                        ExposureFormat.focusMeters(settings.focusDiopters)
+                    } else {
+                        settings.afMode.label
+                    },
+                    selected = selectedParam == StripParam.FOCUS,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = if (selectedParam == StripParam.FOCUS) null else StripParam.FOCUS }
+
+                StripCell(
+                    label = "FRAME",
+                    value = settings.aspect.label,
+                    selected = selectedParam == StripParam.FRAME,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = if (selectedParam == StripParam.FRAME) null else StripParam.FRAME }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
             SegmentedControl(
                 options = PhotoMode.values().map { it.label },
                 selectedIndex = PhotoMode.values().indexOf(settings.mode),
@@ -390,7 +647,6 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Gallery thumb
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -413,7 +669,6 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                     }
                 }
 
-                // Shutter
                 Box(
                     modifier = Modifier
                         .size(72.dp)
@@ -468,176 +723,177 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
     }
 }
 
+private fun wbShort(mode: WhiteBalanceMode): String = when (mode) {
+    WhiteBalanceMode.AUTO -> "AUTO"
+    else -> "${mode.value.toInt()}K"
+}
+
 @Composable
-private fun TechChip(
-    text: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    onClick: () -> Unit
+private fun PhotoAdjustment(
+    param: StripParam,
+    settings: PhotoCaptureSettings,
+    capabilities: DeviceCapabilities,
+    telemetryIso: Int?,
+    onChange: (PhotoCaptureSettings) -> Unit,
+    onClose: () -> Unit
 ) {
-    Box(
+    Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
-            .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF121215).copy(alpha = 0.97f))
+            .border(1.dp, LumicamColors.Line, RoundedCornerShape(6.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Text(
-            text = text,
-            color = when {
-                !enabled -> LumicamColors.TextDim
-                selected -> LumicamColors.AmberOn
-                else -> Color.White
-            },
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TechLabel(param.name, color = LumicamColors.Amber, modifier = Modifier.weight(1f))
+            Text(
+                text = "DONE",
+                color = LumicamColors.Amber,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onClose() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+        when (param) {
+            StripParam.ISO -> {
+                val manual = settings.mode == PhotoMode.M
+                ValueSlider(
+                    label = "ISO",
+                    valueText = when (settings.mode) {
+                        PhotoMode.AUTO, PhotoMode.P -> "AUTO"
+                        PhotoMode.S -> (telemetryIso ?: settings.iso).toString()
+                        PhotoMode.M -> settings.iso.toString()
+                    },
+                    value = settings.iso.toFloat(),
+                    valueRange = capabilities.isoRange.first.toFloat()..capabilities.isoRange.last.toFloat(),
+                    enabled = manual,
+                    onValueChange = { onChange(settings.copy(iso = it.toInt())) }
+                )
+                Text(
+                    text = if (manual) {
+                        "Manual ISO applies to preview and stills immediately."
+                    } else {
+                        "ISO is automatic in ${settings.mode.label}; switch to M to lock ISO."
+                    },
+                    color = LumicamColors.TextDim,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            StripParam.SHUTTER -> {
+                val enabled = settings.mode == PhotoMode.M || settings.mode == PhotoMode.S
+                val options = ExposureFormat.shutterPresetsNs
+                val index = options.indexOfFirst { it == settings.shutterNs }
+                    .takeIf { it >= 0 } ?: options.indexOfLast { it <= settings.shutterNs }.coerceAtLeast(0)
+                SegmentedControl(
+                    options = options.map { ExposureFormat.shutterLabel(it) },
+                    selectedIndex = index,
+                    enabled = enabled,
+                    onSelect = { onChange(settings.copy(shutterNs = options[it])) }
+                )
+                Text(
+                    text = if (enabled) "Shutter lock applies immediately." else "Switch to S or M to lock shutter speed.",
+                    color = LumicamColors.TextDim,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            StripParam.EV -> {
+                val range = capabilities.evIndexRange
+                ValueSlider(
+                    label = "EXPOSURE COMP",
+                    valueText = ExposureFormat.evLabel(
+                        capabilities.evStep.takeIf { it > 0f } ?: (1f / 6f),
+                        settings.evSteps
+                    ),
+                    value = settings.evSteps.toFloat(),
+                    valueRange = range.first.toFloat()..range.last.toFloat(),
+                    enabled = range.last > range.first,
+                    onValueChange = { onChange(settings.copy(evSteps = it.toInt())) }
+                )
+            }
+            StripParam.WB -> {
+                SegmentedControl(
+                    options = WhiteBalanceMode.values().map { wbShort(it) },
+                    selectedIndex = WhiteBalanceMode.values().indexOf(settings.whiteBalance),
+                    onSelect = { onChange(settings.copy(whiteBalance = WhiteBalanceMode.values()[it])) }
+                )
+            }
+            StripParam.FOCUS -> {
+                SegmentedControl(
+                    options = AfMode.values().map { it.label },
+                    selectedIndex = AfMode.values().indexOf(settings.afMode),
+                    onSelect = { index ->
+                        val mode = AfMode.values()[index]
+                        if (mode != AfMode.MF || capabilities.minimumFocusDiopters > 0f || capabilities.supportsManualFocus) {
+                            onChange(settings.copy(afMode = mode))
+                        }
+                    }
+                )
+                if (settings.afMode == AfMode.MF) {
+                    ValueSlider(
+                        label = "FOCUS DISTANCE",
+                        valueText = ExposureFormat.focusMeters(settings.focusDiopters),
+                        value = settings.focusDiopters,
+                        valueRange = 0f..capabilities.minimumFocusDiopters.coerceAtLeast(0f),
+                        enabled = capabilities.minimumFocusDiopters > 0f,
+                        onValueChange = { onChange(settings.copy(focusDiopters = it)) }
+                    )
+                    Text(
+                        text = "Enable PEAK to highlight in-focus edges.",
+                        color = LumicamColors.TextDim,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                } else {
+                    Text(
+                        text = "Tap the viewfinder to move the active focus region.",
+                        color = LumicamColors.TextDim,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+            StripParam.FRAME -> {
+                SegmentedControl(
+                    options = CaptureAspect.values().map { it.label },
+                    selectedIndex = CaptureAspect.values().indexOf(settings.aspect),
+                    onSelect = { onChange(settings.copy(aspect = CaptureAspect.values()[it])) }
+                )
+                Text(
+                    text = "Focal length ${capabilities.focalLengths.firstOrNull()?.let { "%.0fmm".format(it) } ?: "reported by device"}. 1:1 captures 4:3 and center-crops.",
+                    color = LumicamColors.TextDim,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun PhotoSettingsContent(
+private fun PhotoExtrasContent(
     settings: PhotoCaptureSettings,
     capabilities: DeviceCapabilities,
     rawSupported: Boolean,
-    telemetryIso: Int?,
     onChange: (PhotoCaptureSettings) -> Unit
 ) {
-    val manualIso = settings.mode == PhotoMode.M
-    val manualShutter = settings.mode == PhotoMode.M || settings.mode == PhotoMode.S
-
-    SectionTitle("EXPOSURE")
-    ValueSlider(
-        label = "ISO",
-        valueText = if (settings.mode == PhotoMode.S) {
-            "AUTO ${telemetryIso ?: settings.iso}"
-        } else if (manualIso) {
-            settings.iso.toString()
-        } else {
-            "AUTO"
-        },
-        value = settings.iso.toFloat(),
-        valueRange = capabilities.isoRange.first.toFloat()..capabilities.isoRange.last.toFloat(),
-        enabled = manualIso,
-        onValueChange = { onChange(settings.copy(iso = it.toInt())) }
-    )
-    Text(
-        text = "ISO range ${capabilities.isoRange.first}–${capabilities.isoRange.last}",
-        color = LumicamColors.TextDim,
-        fontSize = 10.sp,
-        fontFamily = FontFamily.Monospace
-    )
-
-    val shutterOptions = ExposureFormat.shutterPresetsNs
-    val shutterIndex = shutterOptions.indexOfFirst { it == settings.shutterNs }
-        .takeIf { it >= 0 } ?: shutterOptions.indexOfLast { it <= settings.shutterNs }.coerceAtLeast(0)
-    TechLabel("SHUTTER", modifier = Modifier.padding(top = 8.dp))
-    SegmentedControl(
-        options = shutterOptions.map { ExposureFormat.shutterLabel(it) },
-        selectedIndex = shutterIndex,
-        enabled = manualShutter,
-        onSelect = { index -> onChange(settings.copy(shutterNs = shutterOptions[index])) }
-    )
-
-    val evRange = capabilities.evIndexRange
-    val evValue = settings.evSteps.toFloat()
-    ValueSlider(
-        label = "EXPOSURE COMP",
-        valueText = ExposureFormat.evLabel(capabilities.evStep.takeIf { it > 0f } ?: (1f / 6f), settings.evSteps),
-        value = evValue,
-        valueRange = evRange.first.toFloat()..evRange.last.toFloat(),
-        enabled = evRange.last > evRange.first,
-        onValueChange = { onChange(settings.copy(evSteps = it.toInt())) }
-    )
-    if (capabilities.evStep > 0f && evRange.last > evRange.first) {
-        TechValue(
-            "%.1f EV".format(capabilities.evStep * settings.evSteps),
-            color = LumicamColors.TextDim
-        )
-    }
-
-    SectionTitle("WHITE BALANCE")
-    val wbLabels = listOf("AUTO", "TUNGSTEN", "FLUORO", "DAYLIGHT", "CLOUDY", "SHADE")
-    SegmentedControl(
-        options = wbLabels,
-        selectedIndex = WhiteBalanceMode.values().indexOf(settings.whiteBalance),
-        onSelect = { index -> onChange(settings.copy(whiteBalance = WhiteBalanceMode.values()[index])) }
-    )
-
-    SectionTitle("FOCUS")
-    SegmentedControl(
-        options = AfMode.values().map { it.label },
-        selectedIndex = AfMode.values().indexOf(settings.afMode),
-        onSelect = { index ->
-            val mode = AfMode.values()[index]
-            if (mode == AfMode.MF && !capabilities.supportsManualFocus && capabilities.minimumFocusDiopters <= 0f) {
-                // Leave selection unchanged; control is unsupported on this device.
-            } else {
-                onChange(settings.copy(afMode = mode))
-            }
-        }
-    )
-    if (settings.afMode == AfMode.MF) {
-        ValueSlider(
-            label = "FOCUS DISTANCE",
-            valueText = ExposureFormat.focusMeters(settings.focusDiopters),
-            value = settings.focusDiopters,
-            valueRange = 0f..capabilities.minimumFocusDiopters.coerceAtLeast(0f),
-            enabled = capabilities.minimumFocusDiopters > 0f,
-            onValueChange = { onChange(settings.copy(focusDiopters = it)) }
-        )
-        Text(
-            text = "Manual focus range 0–${"%.2f".format(capabilities.minimumFocusDiopters)} diopters",
-            color = LumicamColors.TextDim,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace
-        )
-    } else {
-        Text(
-            text = "Tap the viewfinder to focus. AF points show the active region.",
-            color = LumicamColors.TextDim,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(top = 4.dp)
-        )
-    }
-
-    SectionTitle("IMAGE")
-    TechLabel("ASPECT")
-    SegmentedControl(
-        options = CaptureAspect.values().map { it.label },
-        selectedIndex = CaptureAspect.values().indexOf(settings.aspect),
-        onSelect = { index -> onChange(settings.copy(aspect = CaptureAspect.values()[index])) }
-    )
-    Spacer(modifier = Modifier.height(6.dp))
-    TechLabel("RESOLUTION")
+    SectionTitle("RESOLUTION")
     SegmentedControl(
         options = PhotoResolution.values().map { it.label },
         selectedIndex = PhotoResolution.values().indexOf(settings.resolution),
-        onSelect = { index -> onChange(settings.copy(resolution = PhotoResolution.values()[index])) }
+        onSelect = { onChange(settings.copy(resolution = PhotoResolution.values()[it])) }
     )
-    Spacer(modifier = Modifier.height(6.dp))
-    TechLabel("FLASH")
-    SegmentedControl(
-        options = FlashSetting.values().map { it.label },
-        selectedIndex = FlashSetting.values().indexOf(settings.flash),
-        enabled = capabilities.hasFlash,
-        onSelect = { index -> onChange(settings.copy(flash = FlashSetting.values()[index])) }
-    )
-    if (!capabilities.hasFlash) {
-        Text(
-            text = "Flash unavailable on the active camera.",
-            color = LumicamColors.TextDim,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(top = 4.dp)
-        )
-    }
 
-    SectionTitle("CAPTURE")
+    SectionTitle("CAPTURE FORMAT")
     ToggleRow(
         label = "RAW / DNG",
         description = if (rawSupported) "Camera2 RAW_SENSOR via DngCreator" else "Unavailable: camera does not advertise RAW",
@@ -675,7 +931,7 @@ private fun PhotoSettingsContent(
     SegmentedControl(
         options = listOf("OFF", "3s", "5s", "10s"),
         selectedIndex = listOf(0, 3, 5, 10).indexOf(settings.timerSeconds).coerceAtLeast(0),
-        onSelect = { index -> onChange(settings.copy(timerSeconds = listOf(0, 3, 5, 10)[index])) }
+        onSelect = { onChange(settings.copy(timerSeconds = listOf(0, 3, 5, 10)[it])) }
     )
 
     SectionTitle("JPEG QUALITY")
@@ -686,4 +942,34 @@ private fun PhotoSettingsContent(
         valueRange = 70f..100f,
         onValueChange = { onChange(settings.copy(jpegQuality = it.toInt())) }
     )
+}
+
+@Composable
+private fun TechChip(
+    text: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
+            .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = when {
+                !enabled -> LumicamColors.TextDim
+                selected -> LumicamColors.AmberOn
+                else -> Color.White
+            },
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace
+        )
+    }
 }

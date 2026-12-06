@@ -1,6 +1,9 @@
 package com.lumicam.ui.video
 
+import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,12 +56,19 @@ import com.lumicam.camera.engine.RecordingStats
 import com.lumicam.camera.manual.WhiteBalanceMode
 import com.lumicam.camera.video.VideoFrameRate
 import com.lumicam.camera.video.VideoResolution
+import com.lumicam.processing.color.LutEntry
+import com.lumicam.processing.color.LutRepository
+import com.lumicam.processing.filters.CubeLut
 import com.lumicam.processing.stabilization.StabilizationMode
+import com.lumicam.ui.color.LutSheetContent
 import com.lumicam.ui.components.AfOverlay
 import com.lumicam.ui.components.FocusScaleBar
+import com.lumicam.ui.components.HistogramView
+import com.lumicam.ui.components.PeakingOverlay
 import com.lumicam.ui.components.ProPanel
 import com.lumicam.ui.components.SectionTitle
 import com.lumicam.ui.components.SegmentedControl
+import com.lumicam.ui.components.StripCell
 import com.lumicam.ui.components.TechLabel
 import com.lumicam.ui.components.TechValue
 import com.lumicam.ui.components.ToggleRow
@@ -66,12 +77,19 @@ import com.lumicam.ui.components.formatBytes
 import com.lumicam.ui.components.formatDurationMs
 import com.lumicam.ui.components.formatRemainingStorage
 import com.lumicam.ui.theme.LumicamColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class CinemaParam { RES, FPS, SHUTTER, ISO, WB, FOCUS, STAB }
 
 @Composable
 fun CinemaScreen() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val cameraManager = remember { CameraManager(context.applicationContext) }
+    val lutRepository = remember { LutRepository(context.applicationContext) }
 
     var settings by remember { mutableStateOf(ProVideoSettings()) }
     var telemetry by remember { mutableStateOf(CameraTelemetry()) }
@@ -80,9 +98,17 @@ fun CinemaScreen() {
     var focusX by remember { mutableStateOf(0.5f) }
     var focusY by remember { mutableStateOf(0.45f) }
     var showPanel by remember { mutableStateOf(false) }
+    var showLut by remember { mutableStateOf(false) }
+    var selectedParam by remember { mutableStateOf<CinemaParam?>(null) }
     var showGrid by remember { mutableStateOf(true) }
     var showGuides by remember { mutableStateOf(true) }
     var showAfPoints by remember { mutableStateOf(true) }
+    var histEnabled by remember { mutableStateOf(false) }
+    var peakEnabled by remember { mutableStateOf(false) }
+    var histogramBins by remember { mutableStateOf<FloatArray?>(null) }
+    var peakingScores by remember { mutableStateOf<FloatArray?>(null) }
+    var peakingCols by remember { mutableStateOf(0) }
+    var peakingRows by remember { mutableStateOf(0) }
     var maxZoom by remember { mutableStateOf(1f) }
     var minZoom by remember { mutableStateOf(1f) }
     var zoom by remember { mutableStateOf(1f) }
@@ -91,13 +117,48 @@ fun CinemaScreen() {
     var pullSeconds by remember { mutableStateOf(3f) }
     var remainingBytes by remember { mutableStateOf(0L) }
 
+    var lutEntries by remember { mutableStateOf<List<LutEntry>>(emptyList()) }
+    var lutFavorites by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var loadedLut by remember { mutableStateOf<CubeLut?>(null) }
+    var activeLutName by remember { mutableStateOf<String?>(null) }
+    var lutEnabled by remember { mutableStateOf(false) }
+    var lutIntensity by remember { mutableStateOf(1f) }
+    var lutPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
     DisposableEffect(cameraManager) {
-        onDispose { cameraManager.shutdown() }
+        onDispose {
+            cameraManager.setHistogramEnabled(false)
+            cameraManager.setPeakingEnabled(false)
+            cameraManager.setLutPreviewEnabled(false)
+            cameraManager.shutdown()
+        }
     }
 
     fun applySettings(next: ProVideoSettings) {
         settings = next
         cameraManager.updateVideoSettings(next)
+    }
+
+    fun applyLutEnabled(enabled: Boolean) {
+        lutEnabled = enabled
+        // Preview-only in cinema: cubeLut feeds analysis preview frames;
+        // the recorder output is never graded. Labelled honestly in the UI.
+        cameraManager.setCubeLut(if (enabled) loadedLut else null)
+        cameraManager.setLutAmount(lutIntensity)
+        cameraManager.setLutPreviewEnabled(enabled)
+    }
+
+    val lutImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                lutRepository.importFromUri(uri).onSuccess {
+                    lutEntries = lutRepository.list()
+                    Toast.makeText(context, "LUT imported: ${it.name}", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, "LUT import failed: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     LaunchedEffect(cameraManager) {
@@ -110,6 +171,27 @@ fun CinemaScreen() {
         }
         cameraManager.setOnTelemetry { telemetry = it }
         cameraManager.setOnRecordingStats { stats = it }
+        cameraManager.setOnHistogram { bins -> histogramBins = bins }
+        cameraManager.setOnPeakingData { scores, cols, rows ->
+            peakingScores = scores
+            peakingCols = cols
+            peakingRows = rows
+        }
+        cameraManager.setOnLutPreviewFrame { frame ->
+            val previous = lutPreviewBitmap
+            if (previous !== frame) previous?.recycle()
+            lutPreviewBitmap = frame
+        }
+    }
+
+    LaunchedEffect(histEnabled, peakEnabled, settings.afMode) {
+        cameraManager.setHistogramEnabled(histEnabled)
+        cameraManager.setPeakingEnabled(peakEnabled && settings.afMode == AfMode.MF)
+    }
+
+    LaunchedEffect(Unit) {
+        lutEntries = lutRepository.list()
+        lutFavorites = lutRepository.favorites()
     }
 
     val isRecording = stats.isRecording || cameraManager.isRecordingVideo()
@@ -137,6 +219,15 @@ fun CinemaScreen() {
         } else {
             null
         }
+
+    val stabShort = stabLabel(settings.stabilization)
+    val stabStatus = when (settings.stabilization) {
+        StabilizationMode.OFF -> "STAB OFF"
+        StabilizationMode.SOFTWARE -> "STAB SW PREVIEW"
+        StabilizationMode.HARDWARE,
+        StabilizationMode.HYBRID ->
+            if (capabilities.hasVideoStabilization) "STAB HW" else "STAB HW N/A"
+    }
 
     Box(
         modifier = Modifier
@@ -183,6 +274,10 @@ fun CinemaScreen() {
                 showGuides = showGuides,
                 showAfPoints = showAfPoints
             )
+            val scores = peakingScores
+            if (peakEnabled && settings.afMode == AfMode.MF && scores != null && peakingCols > 0) {
+                PeakingOverlay(scores = scores, cols = peakingCols, rows = peakingRows)
+            }
         }
 
         // Top status bar
@@ -205,18 +300,18 @@ fun CinemaScreen() {
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${settings.resolution.label} · ${settings.frameRate.fps}fps · ${settings.frameRate.fps}fps capture",
+                    text = "${settings.resolution.label} · ${settings.frameRate.fps} FPS · ∠${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}°",
                     color = Color.White.copy(alpha = 0.9f),
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
                     text = if (isRecording) {
-                        "${formatBytes(stats.fileSizeBytes)} · ${formatRemainingStorage(remainingBytes, settings.bitrate)}"
+                        "${formatBytes(stats.fileSizeBytes)} · ${formatRemainingStorage(remainingBytes, settings.bitrate)} · $stabStatus"
                     } else {
-                        "${formatBytes(remainingBytes)} free · ${formatRemainingStorage(remainingBytes, settings.bitrate)}"
+                        "${formatBytes(remainingBytes)} free · ${formatRemainingStorage(remainingBytes, settings.bitrate)} · $stabStatus"
                     },
-                    color = LumicamColors.TextSecondary,
+                    color = if (stabStatus.endsWith("N/A")) LumicamColors.Amber else LumicamColors.TextSecondary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
@@ -275,78 +370,167 @@ fun CinemaScreen() {
             }
         }
 
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 10.dp, top = 56.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MonitoringChip("HIST", histEnabled) { histEnabled = !histEnabled }
+            MonitoringChip("PEAK", peakEnabled) { peakEnabled = !peakEnabled }
+            MonitoringChip(
+                if (lutEnabled && activeLutName != null) "LOOK ON" else "LOOK",
+                lutEnabled || showLut
+            ) {
+                showLut = !showLut
+                if (showLut) selectedParam = null
+            }
+        }
+
+        val bins = histogramBins
+        if (histEnabled && bins != null) {
+            HistogramView(
+                bins = bins,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 10.dp, top = 92.dp)
+            )
+        }
+
         if (showPanel) {
             ProPanel(
                 title = "CINEMA SETTINGS",
                 onClose = { showPanel = false },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 10.dp, vertical = 190.dp)
+                    .padding(horizontal = 10.dp, vertical = 230.dp)
             ) {
-                CinemaSettingsContent(
+                CinemaExtrasContent(
                     settings = settings,
                     capabilities = capabilities,
-                    focusA = focusA,
-                    focusB = focusB,
                     pullSeconds = pullSeconds,
-                    onFocusA = { focusA = it },
-                    onFocusB = { focusB = it },
                     onPullSeconds = { pullSeconds = it },
-                    onStartPull = {
-                        applySettings(settings.copy(afMode = AfMode.MF))
-                        cameraManager.startFocusPull(focusA, focusB, (pullSeconds * 1000f).toLong())
-                    },
-                    onStopPull = { cameraManager.stopFocusPull() },
                     onChange = { applySettings(it) }
                 )
             }
         }
 
-        // Zoom presets (hidden while the settings panel is open)
-        if (!showPanel) Row(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 10.dp)
-        ) {
-            val presets = listOf(minZoom, 1.5f, 2f, 3f, 5f, maxZoom)
-                .filter { it <= maxZoom + 0.01f }
-                .distinctBy { kotlin.math.round(it * 10) }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                presets.forEach { preset ->
-                    val selected = kotlin.math.abs(zoom - preset) < 0.05f
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
-                            .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
-                            .clickable {
-                                zoom = preset
-                                cameraManager.setZoom(preset)
+        if (showLut) {
+            ProPanel(
+                title = "VIDEO LUT — PREVIEW ONLY",
+                onClose = { showLut = false },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 10.dp, vertical = 230.dp)
+            ) {
+                LutSheetContent(
+                    entries = lutEntries,
+                    favorites = lutFavorites,
+                    activeName = activeLutName,
+                    intensity = lutIntensity,
+                    enabled = lutEnabled,
+                    previewBitmap = lutPreviewBitmap,
+                    note = "Preview only — recorded video is NOT graded",
+                    onToggleEnabled = { applyLutEnabled(it) },
+                    onSelect = { entry ->
+                        scope.launch {
+                            val loaded = lutRepository.load(entry)
+                            if (loaded != null) {
+                                loadedLut = loaded
+                                activeLutName = entry.name
+                                if (!lutEnabled) applyLutEnabled(true) else cameraManager.setCubeLut(loaded)
+                            } else {
+                                Toast.makeText(context, "LUT could not be parsed", Toast.LENGTH_SHORT).show()
                             }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (preset == preset.toInt().toFloat()) "${preset.toInt()}x" else "%.1fx".format(preset),
-                            color = if (selected) LumicamColors.AmberOn else Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace
-                        )
+                        }
+                    },
+                    onSelectApple = {
+                        scope.launch {
+                            val loaded = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.assets.open("luts/Apple_Log2_Restore.cube").use { input ->
+                                        CubeLut.parse("Apple Log 2 Restore", input)
+                                    }
+                                }.getOrNull()
+                            }
+                            if (loaded != null) {
+                                loadedLut = loaded
+                                activeLutName = "Apple Log 2 Restore"
+                                if (!lutEnabled) applyLutEnabled(true) else cameraManager.setCubeLut(loaded)
+                            } else {
+                                Toast.makeText(context, "Apple Log LUT asset unavailable", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onIntensity = { value ->
+                        lutIntensity = value
+                        cameraManager.setLutAmount(value)
+                    },
+                    onToggleFavorite = { name -> lutFavorites = lutRepository.toggleFavorite(name) },
+                    onImport = { lutImporter.launch(arrayOf("*/*")) }
+                )
+            }
+        }
+
+        // Zoom presets (hidden while panels are open)
+        if (!showPanel && !showLut && selectedParam == null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 10.dp)
+            ) {
+                val presets = listOf(minZoom, 1.5f, 2f, 3f, 5f, maxZoom)
+                    .filter { it <= maxZoom + 0.01f }
+                    .distinctBy { kotlin.math.round(it * 10) }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { preset ->
+                        val selected = kotlin.math.abs(zoom - preset) < 0.05f
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
+                                .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
+                                .clickable {
+                                    zoom = preset
+                                    cameraManager.setZoom(preset)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (preset == preset.toInt().toFloat()) "${preset.toInt()}x" else "%.1fx".format(preset),
+                                color = if (selected) LumicamColors.AmberOn else Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Focus distance scale (NEAR–FAR) with A/B pull points
-        if (maxDiopters > 0f && !showPanel) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 118.dp)
-            ) {
+        // Bottom: adjustment + focus scale + manual strip + record row
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            val param = selectedParam
+            if (param != null) {
+                CinemaAdjustment(
+                    param = param,
+                    settings = settings,
+                    capabilities = capabilities,
+                    isRecording = isRecording,
+                    onChange = { applySettings(it) },
+                    onClose = { selectedParam = null }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            if (maxDiopters > 0f && !showPanel && !showLut && selectedParam == null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TechLabel("FOCUS", modifier = Modifier.weight(1f))
                     TechValue(ExposureFormat.focusMeters(currentFocusDiopters), color = LumicamColors.Cyan)
@@ -373,16 +557,71 @@ fun CinemaScreen() {
                     }
                     MonitoringChip("STOP", false) { cameraManager.stopFocusPull() }
                 }
+                Spacer(modifier = Modifier.height(6.dp))
             }
-        }
 
-        // Bottom controls
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                StripCell(
+                    label = "RES",
+                    value = settings.resolution.label,
+                    selected = selectedParam == CinemaParam.RES,
+                    enabled = !isRecording,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = toggled(selectedParam, CinemaParam.RES) }
+
+                StripCell(
+                    label = "FPS",
+                    value = "${settings.frameRate.fps}",
+                    selected = selectedParam == CinemaParam.FPS,
+                    enabled = !isRecording,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = toggled(selectedParam, CinemaParam.FPS) }
+
+                StripCell(
+                    label = "SHUT",
+                    value = ExposureFormat.shutterLabel(settings.shutterNs),
+                    selected = selectedParam == CinemaParam.SHUTTER,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = toggled(selectedParam, CinemaParam.SHUTTER) }
+
+                StripCell(
+                    label = "ISO",
+                    value = if (settings.manualExposure) settings.iso.toString() else "AUTO",
+                    selected = selectedParam == CinemaParam.ISO,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = toggled(selectedParam, CinemaParam.ISO) }
+
+                StripCell(
+                    label = "WB",
+                    value = wbShort(settings.whiteBalance),
+                    selected = selectedParam == CinemaParam.WB,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = toggled(selectedParam, CinemaParam.WB) }
+
+                StripCell(
+                    label = "FOCUS",
+                    value = if (settings.afMode == AfMode.MF) {
+                        ExposureFormat.focusMeters(settings.focusDiopters)
+                    } else {
+                        settings.afMode.label
+                    },
+                    selected = selectedParam == CinemaParam.FOCUS,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = toggled(selectedParam, CinemaParam.FOCUS) }
+
+                StripCell(
+                    label = "STAB",
+                    value = stabShort,
+                    selected = selectedParam == CinemaParam.STAB,
+                    enabled = !isRecording,
+                    modifier = Modifier.weight(1f)
+                ) { selectedParam = toggled(selectedParam, CinemaParam.STAB) }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -442,7 +681,7 @@ fun CinemaScreen() {
                 }
             }
             Text(
-                text = "LOG-like profile is software only; recorded LUT/LOG processing is not applied in this build.",
+                text = "LOG-like look is software only. ${if (lutEnabled) "LUT is preview-only; recording is ungraded." else "Enable LOOK for a live LUT preview thumbnail (recording ungraded)."}",
                 color = LumicamColors.TextDim,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -452,67 +691,187 @@ fun CinemaScreen() {
     }
 }
 
+private fun toggled(current: CinemaParam?, next: CinemaParam): CinemaParam? =
+    if (current == next) null else next
+
+private fun wbShort(mode: WhiteBalanceMode): String = when (mode) {
+    WhiteBalanceMode.AUTO -> "AUTO"
+    else -> "${mode.value.toInt()}K"
+}
+
+private fun stabLabel(mode: StabilizationMode): String = when (mode) {
+    StabilizationMode.OFF -> "OFF"
+    StabilizationMode.SOFTWARE -> "SW"
+    StabilizationMode.HARDWARE -> "STD"
+    StabilizationMode.HYBRID -> "ENH"
+}
+
 @Composable
-private fun MonitoringChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
+private fun CinemaAdjustment(
+    param: CinemaParam,
+    settings: ProVideoSettings,
+    capabilities: DeviceCapabilities,
+    isRecording: Boolean,
+    onChange: (ProVideoSettings) -> Unit,
+    onClose: () -> Unit
+) {
+    Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
-            .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF121215).copy(alpha = 0.97f))
+            .border(1.dp, LumicamColors.Line, RoundedCornerShape(6.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Text(
-            text = text,
-            color = if (selected) LumicamColors.AmberOn else Color.White,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TechLabel(param.name, color = LumicamColors.Amber, modifier = Modifier.weight(1f))
+            Text(
+                text = "DONE",
+                color = LumicamColors.Amber,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onClose() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+        when (param) {
+            CinemaParam.RES -> {
+                SegmentedControl(
+                    options = VideoResolution.values().map { it.label },
+                    selectedIndex = VideoResolution.values().indexOf(settings.resolution),
+                    enabled = !isRecording,
+                    onSelect = { onChange(settings.copy(resolution = VideoResolution.values()[it])) }
+                )
+                if (isRecording) {
+                    AdjustmentNote("Resolution applies to the next recording.")
+                }
+            }
+            CinemaParam.FPS -> {
+                SegmentedControl(
+                    options = VideoFrameRate.values().map { "${it.fps}" },
+                    selectedIndex = VideoFrameRate.values().indexOf(settings.frameRate),
+                    enabled = !isRecording,
+                    onSelect = { index ->
+                        val fps = VideoFrameRate.values()[index]
+                        if (capabilities.supportsFps(fps.fps)) {
+                            onChange(settings.copy(frameRate = fps))
+                        }
+                    }
+                )
+                AdjustmentNote(
+                    "Supported ranges: " + if (capabilities.fpsRanges.isEmpty()) {
+                        "device reported none"
+                    } else {
+                        capabilities.fpsRanges.joinToString(", ") { "${it.first}–${it.last}" }
+                    } + if (isRecording) ". Applies to the next recording." else "."
+                )
+            }
+            CinemaParam.SHUTTER -> {
+                val options = ExposureFormat.shutterPresetsNs
+                val index = options.indexOfFirst { it == settings.shutterNs }
+                    .takeIf { it >= 0 } ?: options.indexOfLast { it <= settings.shutterNs }.coerceAtLeast(0)
+                SegmentedControl(
+                    options = options.map { ExposureFormat.shutterLabel(it) },
+                    selectedIndex = index,
+                    enabled = settings.manualExposure,
+                    onSelect = { onChange(settings.copy(shutterNs = options[it])) }
+                )
+                AdjustmentNote(
+                    "Angle ${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}° at ${settings.frameRate.fps} fps. " +
+                        if (settings.manualExposure) "Applies live." else "Enable MANUAL EXPOSURE in MENU."
+                )
+            }
+            CinemaParam.ISO -> {
+                ValueSlider(
+                    label = "ISO",
+                    valueText = if (settings.manualExposure) settings.iso.toString() else "AUTO",
+                    value = settings.iso.toFloat(),
+                    valueRange = capabilities.isoRange.first.toFloat()..capabilities.isoRange.last.toFloat(),
+                    enabled = settings.manualExposure,
+                    onValueChange = { onChange(settings.copy(iso = it.toInt())) }
+                )
+            }
+            CinemaParam.WB -> {
+                SegmentedControl(
+                    options = WhiteBalanceMode.values().map { wbShort(it) },
+                    selectedIndex = WhiteBalanceMode.values().indexOf(settings.whiteBalance),
+                    onSelect = { onChange(settings.copy(whiteBalance = WhiteBalanceMode.values()[it])) }
+                )
+            }
+            CinemaParam.FOCUS -> {
+                SegmentedControl(
+                    options = AfMode.values().map { it.label },
+                    selectedIndex = AfMode.values().indexOf(settings.afMode),
+                    onSelect = { onChange(settings.copy(afMode = AfMode.values()[it])) }
+                )
+                if (settings.afMode == AfMode.MF) {
+                    ValueSlider(
+                        label = "FOCUS DISTANCE",
+                        valueText = ExposureFormat.focusMeters(settings.focusDiopters),
+                        value = settings.focusDiopters,
+                        valueRange = 0f..capabilities.minimumFocusDiopters.coerceAtLeast(0f),
+                        enabled = capabilities.minimumFocusDiopters > 0f,
+                        onValueChange = { onChange(settings.copy(focusDiopters = it)) }
+                    )
+                }
+            }
+            CinemaParam.STAB -> {
+                val labels = listOf("OFF", "SW", "STD", "ENH")
+                val modes = listOf(
+                    StabilizationMode.OFF,
+                    StabilizationMode.SOFTWARE,
+                    StabilizationMode.HARDWARE,
+                    StabilizationMode.HYBRID
+                )
+                SegmentedControl(
+                    options = labels,
+                    selectedIndex = modes.indexOf(settings.stabilization),
+                    enabled = !isRecording,
+                    onSelect = { index ->
+                        val mode = modes[index]
+                        val needsHw = mode == StabilizationMode.HARDWARE || mode == StabilizationMode.HYBRID
+                        if (!needsHw || capabilities.hasVideoStabilization) {
+                            onChange(settings.copy(stabilization = mode))
+                        }
+                    }
+                )
+                AdjustmentNote(
+                    when {
+                        isRecording -> "Stabilization applies to the next recording."
+                        capabilities.hasVideoStabilization ->
+                            "STD = hardware EIS in the recording pipeline. ENH = HW recording + software preview. SW = software preview only (not recorded)."
+                        else ->
+                            "Hardware EIS not reported by this camera. SW stabilizes the preview only; recorded video is not software-stabilized."
+                    }
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun CinemaSettingsContent(
-    settings: ProVideoSettings,
-    capabilities: DeviceCapabilities,
-    focusA: Float,
-    focusB: Float,
-    pullSeconds: Float,
-    onFocusA: (Float) -> Unit,
-    onFocusB: (Float) -> Unit,
-    onPullSeconds: (Float) -> Unit,
-    onStartPull: () -> Unit,
-    onStopPull: () -> Unit,
-    onChange: (ProVideoSettings) -> Unit
-) {
-    SectionTitle("FORMAT")
-    SegmentedControl(
-        options = VideoResolution.values().map { it.label },
-        selectedIndex = VideoResolution.values().indexOf(settings.resolution),
-        onSelect = { index -> onChange(settings.copy(resolution = VideoResolution.values()[index])) }
-    )
-    Spacer(modifier = Modifier.height(6.dp))
-    TechLabel("FRAME RATE")
-    SegmentedControl(
-        options = VideoFrameRate.values().map { "${it.fps}" },
-        selectedIndex = VideoFrameRate.values().indexOf(settings.frameRate),
-        onSelect = { index ->
-            val fps = VideoFrameRate.values()[index]
-            if (capabilities.supportsFps(fps.fps)) {
-                onChange(settings.copy(frameRate = fps))
-            }
-        }
-    )
+private fun AdjustmentNote(text: String) {
     Text(
-        text = "Supported FPS ranges: " + if (capabilities.fpsRanges.isEmpty()) "device reported none" else capabilities.fpsRanges.joinToString(", ") { "${it.first}–${it.last}" },
+        text = text,
         color = LumicamColors.TextDim,
         fontSize = 10.sp,
         fontFamily = FontFamily.Monospace,
         modifier = Modifier.padding(top = 4.dp)
     )
+}
 
+@Composable
+private fun CinemaExtrasContent(
+    settings: ProVideoSettings,
+    capabilities: DeviceCapabilities,
+    pullSeconds: Float,
+    onPullSeconds: (Float) -> Unit,
+    onChange: (ProVideoSettings) -> Unit
+) {
+    SectionTitle("RECORDING")
     ValueSlider(
         label = "VIDEO BITRATE",
         valueText = "${settings.bitrate / 1_000_000} Mbps",
@@ -540,31 +899,6 @@ private fun CinemaSettingsContent(
         checked = settings.manualExposure,
         onCheckedChange = { onChange(settings.copy(manualExposure = it)) }
     )
-    ValueSlider(
-        label = "ISO",
-        valueText = settings.iso.toString(),
-        value = settings.iso.toFloat(),
-        valueRange = capabilities.isoRange.first.toFloat()..capabilities.isoRange.last.toFloat(),
-        enabled = settings.manualExposure,
-        onValueChange = { onChange(settings.copy(iso = it.toInt())) }
-    )
-    val shutterOptions = ExposureFormat.shutterPresetsNs
-    val shutterIndex = shutterOptions.indexOfFirst { it == settings.shutterNs }.takeIf { it >= 0 }
-        ?: shutterOptions.indexOfLast { it <= settings.shutterNs }.coerceAtLeast(0)
-    TechLabel("SHUTTER", modifier = Modifier.padding(top = 6.dp))
-    SegmentedControl(
-        options = shutterOptions.map { ExposureFormat.shutterLabel(it) },
-        selectedIndex = shutterIndex,
-        enabled = settings.manualExposure,
-        onSelect = { index -> onChange(settings.copy(shutterNs = shutterOptions[index])) }
-    )
-    Text(
-        text = "Shutter angle ${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}° at ${settings.frameRate.fps} fps",
-        color = LumicamColors.TextDim,
-        fontSize = 10.sp,
-        fontFamily = FontFamily.Monospace,
-        modifier = Modifier.padding(top = 4.dp)
-    )
     val evRange = capabilities.evIndexRange
     ValueSlider(
         label = "EXPOSURE COMP",
@@ -575,107 +909,58 @@ private fun CinemaSettingsContent(
         onValueChange = { onChange(settings.copy(evSteps = it.toInt())) }
     )
 
-    SectionTitle("WHITE BALANCE")
-    SegmentedControl(
-        options = listOf("AUTO", "TUNGSTEN", "FLUORO", "DAYLIGHT", "CLOUDY", "SHADE"),
-        selectedIndex = WhiteBalanceMode.values().indexOf(settings.whiteBalance),
-        onSelect = { index -> onChange(settings.copy(whiteBalance = WhiteBalanceMode.values()[index])) }
-    )
-
-    SectionTitle("FOCUS")
-    SegmentedControl(
-        options = AfMode.values().map { it.label },
-        selectedIndex = AfMode.values().indexOf(settings.afMode),
-        onSelect = { index -> onChange(settings.copy(afMode = AfMode.values()[index])) }
-    )
-    if (settings.afMode == AfMode.MF) {
-        ValueSlider(
-            label = "FOCUS DISTANCE",
-            valueText = ExposureFormat.focusMeters(settings.focusDiopters),
-            value = settings.focusDiopters,
-            valueRange = 0f..capabilities.minimumFocusDiopters.coerceAtLeast(0f),
-            enabled = capabilities.minimumFocusDiopters > 0f,
-            onValueChange = { onChange(settings.copy(focusDiopters = it)) }
-        )
-    }
-
     SectionTitle("FOCUS PULL")
-    val maxD = capabilities.minimumFocusDiopters.coerceAtLeast(0f)
     ValueSlider(
-        label = "POINT A",
-        valueText = ExposureFormat.focusMeters(focusA),
-        value = focusA,
-        valueRange = 0f..maxD,
-        enabled = maxD > 0f,
-        onValueChange = onFocusA
-    )
-    ValueSlider(
-        label = "POINT B",
-        valueText = ExposureFormat.focusMeters(focusB),
-        value = focusB,
-        valueRange = 0f..maxD,
-        enabled = maxD > 0f,
-        onValueChange = onFocusB
-    )
-    ValueSlider(
-        label = "TRANSITION",
+        label = "TRANSITION TIME",
         valueText = "${pullSeconds.toInt()}s",
         value = pullSeconds,
         valueRange = 1f..10f,
         onValueChange = onPullSeconds
     )
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(6.dp))
-                .background(LumicamColors.Amber)
-                .clickable(enabled = maxD > 0f) { onStartPull() }
-                .padding(vertical = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("PULL A → B", color = LumicamColors.AmberOn, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-        }
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFF1A1A1E))
-                .border(1.dp, LumicamColors.LineStrong, RoundedCornerShape(6.dp))
-                .clickable { onStopPull() }
-                .padding(vertical = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("STOP", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
-        }
-    }
-
-    SectionTitle("STABILIZATION")
-    val stabLabels = StabilizationMode.values().map { mode ->
-        when (mode) {
-            StabilizationMode.OFF -> "OFF"
-            StabilizationMode.SOFTWARE -> "SOFT"
-            StabilizationMode.HARDWARE -> "HW"
-            StabilizationMode.HYBRID -> "HYBRID"
-        }
-    }
-    SegmentedControl(
-        options = stabLabels,
-        selectedIndex = StabilizationMode.values().indexOf(settings.stabilization),
-        onSelect = { index -> onChange(settings.copy(stabilization = StabilizationMode.values()[index])) }
-    )
     Text(
-        text = if (capabilities.hasVideoStabilization) {
-            "Hardware EIS supported. Software mode stabilizes preview only; recorded software EIS is not applied."
-        } else {
-            "Hardware EIS not reported. Software mode stabilizes preview only; recorded software EIS is not applied."
+        text = "Set points with SET A / SET B on the focus scale, then PULL.",
+        color = LumicamColors.TextDim,
+        fontSize = 10.sp,
+        fontFamily = FontFamily.Monospace
+    )
+
+    SectionTitle("STABILIZATION — DEVICE REPORT")
+    Text(
+        text = buildString {
+            append("Video stabilization modes: ")
+            append(
+                if (capabilities.videoStabilizationModes.isEmpty()) "none reported"
+                else capabilities.videoStabilizationModes.joinToString(", ") {
+                    if (it == 0) "OFF" else "ON($it)"
+                }
+            )
+            append("\nOptical stabilization: ")
+            append(if (capabilities.hasOpticalStabilization) "supported" else "not supported")
+            append("\nSoftware mode stabilizes the preview only; recorded software stabilization is not applied.")
         },
         color = LumicamColors.TextDim,
         fontSize = 10.sp,
-        fontFamily = FontFamily.Monospace,
-        modifier = Modifier.padding(top = 4.dp)
+        fontFamily = FontFamily.Monospace
     )
+}
+
+@Composable
+private fun MonitoringChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (selected) LumicamColors.Amber else Color(0xFF121215))
+            .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.LineStrong, RoundedCornerShape(4.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = if (selected) LumicamColors.AmberOn else Color.White,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace
+        )
+    }
 }

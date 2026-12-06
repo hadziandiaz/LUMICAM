@@ -100,7 +100,11 @@ data class DeviceCapabilities(
     val hasFlash: Boolean = false,
     val hasRaw: Boolean = false,
     val hasVideoStabilization: Boolean = false,
+    /** Raw CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES values (0=OFF, 1=ON...). */
+    val videoStabilizationModes: List<Int> = emptyList(),
     val hasOpticalStabilization: Boolean = false,
+    /** Raw LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION values. */
+    val oisModes: List<Int> = emptyList(),
     val maxZoom: Float = 1f,
     val minZoom: Float = 1f,
     val focalLengths: List<Float> = emptyList(),

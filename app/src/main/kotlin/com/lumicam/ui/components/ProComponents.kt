@@ -507,6 +507,127 @@ fun LevelIndicator(level: Float, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * One cell of the always-visible manual control strip. Shows label + current
+ * value; tap opens the compact adjustment bar in the owning screen.
+ */
+@Composable
+fun StripCell(
+    label: String,
+    value: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit = {}
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (selected) Color(0xFF2A2000) else Color(0xFF101013))
+            .border(
+                1.dp,
+                if (selected) LumicamColors.Amber else LumicamColors.Line,
+                RoundedCornerShape(4.dp)
+            )
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = label,
+            color = if (selected) LumicamColors.Amber else LumicamColors.TextDim,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.8.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            color = when {
+                !enabled -> LumicamColors.TextDim
+                selected -> LumicamColors.Amber
+                else -> LumicamColors.Text
+            },
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1
+        )
+    }
+}
+
+/** Real luminance histogram (32 bins, normalized) from ImageAnalysis. */
+@Composable
+fun HistogramView(bins: FloatArray, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .width(132.dp)
+            .height(52.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color(0xFF0D0D10).copy(alpha = 0.82f))
+            .border(1.dp, LumicamColors.Line, RoundedCornerShape(4.dp))
+            .padding(5.dp)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            if (bins.isEmpty()) return@Canvas
+            val w = size.width
+            val h = size.height
+            val barWidth = w / bins.size
+            bins.forEachIndexed { i, v ->
+                val barHeight = (v.coerceIn(0f, 1f) * h)
+                drawRect(
+                    color = Color.White.copy(alpha = 0.75f),
+                    topLeft = Offset(i * barWidth + barWidth * 0.15f, h - barHeight),
+                    size = androidx.compose.ui.geometry.Size(barWidth * 0.7f, barHeight)
+                )
+            }
+            drawLine(
+                LumicamColors.Amber.copy(alpha = 0.6f),
+                Offset(0f, h), Offset(w, h),
+                strokeWidth = 1.dp.toPx()
+            )
+        }
+    }
+}
+
+/**
+ * Focus peaking overlay: amber dots where the analysis frame has strong local
+ * luminance gradients. Driven by real analysis data; empty scores draw nothing.
+ */
+@Composable
+fun PeakingOverlay(
+    scores: FloatArray,
+    cols: Int,
+    rows: Int,
+    modifier: Modifier = Modifier
+) {
+    if (scores.isEmpty() || cols <= 0 || rows <= 0) return
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val cellW = w / cols
+        val cellH = h / rows
+        var max = 0f
+        for (s in scores) if (s > max) max = s
+        if (max <= 0f) return@Canvas
+        val threshold = max * 0.55f
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                val score = scores.getOrElse(r * cols + c) { 0f }
+                if (score >= threshold) {
+                    val alpha = (0.35f + 0.65f * (score / max)).coerceIn(0f, 1f)
+                    drawCircle(
+                        color = LumicamColors.Amber.copy(alpha = alpha),
+                        radius = (cellW.coerceAtMost(cellH) * 0.22f).coerceAtLeast(1.5.dp.toPx()),
+                        center = Offset((c + 0.5f) * cellW, (r + 0.5f) * cellH)
+                    )
+                }
+            }
+        }
+    }
+}
+
 fun formatDurationMs(ms: Long): String {
     val totalSeconds = (ms / 1000).coerceAtLeast(0)
     val hours = totalSeconds / 3600
