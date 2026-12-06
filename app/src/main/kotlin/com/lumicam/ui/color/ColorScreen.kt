@@ -478,9 +478,9 @@ private fun ActionButton(
 private fun decodeSampledFromUri(context: android.content.Context, uri: Uri, maxDimension: Int): Bitmap? {
     val resolver = context.contentResolver
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { input ->
-        BitmapFactory.decodeStream(input, null, bounds)
-    } ?: return null
+    // NOTE: in bounds mode decodeStream returns null by design; do not Elvis its result.
+    val boundsStream = resolver.openInputStream(uri) ?: return null
+    boundsStream.use { input -> BitmapFactory.decodeStream(input, null, bounds) }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDimension) sample *= 2
@@ -488,9 +488,9 @@ private fun decodeSampledFromUri(context: android.content.Context, uri: Uri, max
         inSampleSize = sample
         inPreferredConfig = Bitmap.Config.ARGB_8888
     }
-    val decoded = resolver.openInputStream(uri)?.use { input ->
-        BitmapFactory.decodeStream(input, null, options)
-    } ?: return null
+    val decodedStream = resolver.openInputStream(uri) ?: return null
+    val decoded = decodedStream.use { input -> BitmapFactory.decodeStream(input, null, options) }
+        ?: return null
     val degrees = try {
         resolver.openInputStream(uri)?.use { input ->
             when (ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {

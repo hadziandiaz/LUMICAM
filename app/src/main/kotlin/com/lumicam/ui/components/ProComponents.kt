@@ -416,11 +416,9 @@ fun FocusScaleBar(
                 textAlign = android.graphics.Paint.Align.CENTER
                 color = android.graphics.Color.rgb(176, 176, 184)
             }
-            val ticks = listOf(
-                0f to "∞", 0.1f to "10m", 0.2f to "5m",
-                0.5f to "2m", 1f to "1m", 2f to "0.5m"
-            )
-            ticks.forEach { (d, label) ->
+            val ticks = listOf(0f, 0.1f, 0.2f, 0.5f, 1f, 2f)
+            val tickLabels = mapOf(0f to "∞", 0.5f to "2m", 1f to "1m", 2f to "0.5m")
+            ticks.forEach { d ->
                 if (max > 0f && d <= max) {
                     val x = xFor(d)
                     drawLine(
@@ -428,7 +426,10 @@ fun FocusScaleBar(
                         Offset(x, midY - 4.dp.toPx()), Offset(x, midY + 4.dp.toPx()),
                         strokeWidth = 1.dp.toPx()
                     )
-                    drawContext.canvas.nativeCanvas.drawText(label, x, midY + 17.dp.toPx(), labelPaint)
+                    tickLabels[d]?.let { label ->
+                        val labelX = x.coerceIn(14.dp.toPx(), w - 14.dp.toPx())
+                        drawContext.canvas.nativeCanvas.drawText(label, labelX, midY + 17.dp.toPx(), labelPaint)
+                    }
                 }
             }
 
@@ -455,7 +456,8 @@ fun FocusScaleBar(
                     this.color = color.toArgb()
                     isFakeBoldText = true
                 }
-                drawContext.canvas.nativeCanvas.drawText(label, x, midY - 9.dp.toPx(), p)
+                val labelX = x.coerceIn(12.dp.toPx(), w - 12.dp.toPx())
+                drawContext.canvas.nativeCanvas.drawText(label, labelX, midY - 9.dp.toPx(), p)
             }
             marker(pointA, "A", LumicamColors.Amber)
             marker(pointB, "B", Color.White)
