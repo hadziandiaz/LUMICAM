@@ -76,3 +76,30 @@ CI: run `47638020978` success · APK SHA-256:
   in MF; it needs the user to enable PEAK + analysis binding.
 - AF points remain a software visualization of the active metering region (Android
   exposes no physical AF point coordinates on this device).
+
+## Addendum — Complete Camera UI Redesign (2026-12-06)
+
+Commits: `e0ea688`, `3fbcfa4` · Backup: `backup/pre-ui-redesign-6af0334`
+CI: run `47643053881` success · APK SHA-256:
+`2C2C6996A8042ADE7003AC3AE7C1DA4F6838AD0B808273952E9C0CFFA66C699F`
+
+### Layout changes (verified on POCO in this session)
+- Preview is full-bleed (`FILL_CENTER`): no letterbox black bars, no forced zoom.
+- One compact top information block per screen; secondary tools (GRID/GUIDE/AF PTS/
+  HIST/PEAK/FOCUS PULL/FLASH) live in a single TOOLS popover, off by default.
+- AF point grid off by default; only the active focus bracket (color = real AF
+  state) is always shown.
+- Manual strips are borderless text columns with amber underline; PHOTO hides
+  ISO/SHUTTER cells in AUTO and P per shooting mode.
+- Focus pull scale + SET A/B/PULL/STOP appear only when FOCUS PULL is enabled
+  from TOOLS.
+- LUT selection is a compact bottom tray (cards, intensity, APPLY/CANCEL,
+  live preview thumbnail) instead of a large panel; PHOTO applies on capture,
+  VIDEO remains preview-only and labelled as such.
+- Tab bar slimmed to 48dp; top bars respect status-bar insets.
+
+### Remaining limitations
+- Landscape is not specially adapted (app remains portrait-locked).
+- PHOTO LUT live preview is an analysis-frame thumbnail, not full-screen GPU.
+- Recorded software stabilization and recorded video LUT remain unimplemented
+  (hardware EIS path and preview-only labels as documented above).
