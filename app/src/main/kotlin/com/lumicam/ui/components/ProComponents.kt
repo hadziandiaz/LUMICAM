@@ -346,38 +346,56 @@ fun AfOverlay(
             )
         }
 
-        // Dense AF point grid only when the user enables AF PTS in tools.
-        // In manual focus, AF points are hidden (focus peaking takes over).
+        // Sony-style compact multi-point AF array (visual reference: Sony AF photo).
+        // A small cluster of thin square frames grouped around the active focus
+        // region. Color reflects REAL Camera2 AF state (green=locked/focused,
+        // amber=scanning, red=not focused, white/gray=idle). The cluster follows
+        // tap-to-focus (active metering region). Android does not expose physical
+        // sensor AF point coordinates on this device, so this is a truthful
+        // software visualization of the active AF/metering area and focus state
+        // — not a claim of per-point physical sensor readout.
         if (showAfPoints && !manualFocus) {
-            val cols = 7
-            val rows = 5
-            val bracket = 8.dp.toPx()
-            val activeBracket = 15.dp.toPx()
-            val activeCol = (focusX.coerceIn(0f, 1f) * (cols - 1) + 0.5f).toInt().coerceIn(0, cols - 1)
-            val activeRow = (focusY.coerceIn(0f, 1f) * (rows - 1) + 0.5f).toInt().coerceIn(0, rows - 1)
+            val cols = 5
+            val rows = 3
+            val cell = 9.dp.toPx()
+            val gap = 5.dp.toPx()
+            val stroke = 1.1.dp.toPx()
+            val totalW = cols * cell + (cols - 1) * gap
+            val totalH = rows * cell + (rows - 1) * gap
+            val cx = left + focusX.coerceIn(0f, 1f) * rw
+            val cy = top + focusY.coerceIn(0f, 1f) * rh
+            // Keep the whole cluster inside the preview frame.
+            val originX = (cx - totalW / 2f).coerceIn(left + 4.dp.toPx(), left + rw - totalW - 4.dp.toPx())
+            val originY = (cy - totalH / 2f).coerceIn(top + 4.dp.toPx(), top + rh - totalH - 4.dp.toPx())
+
+            val isActive = afColor != Color.White
+            val frameColor = if (isActive) afColor else Color.White.copy(alpha = 0.38f)
+            val fillAlpha = when {
+                afColor == LumicamColors.Green -> 0.10f
+                afColor == LumicamColors.Yellow -> 0.06f
+                afColor == LumicamColors.Red -> 0.06f
+                else -> 0f
+            }
 
             for (row in 0 until rows) {
                 for (col in 0 until cols) {
-                    val cx = left + rw * (col + 0.5f) / cols
-                    val cy = top + rh * (row + 0.5f) / rows
-                    val isActive = col == activeCol && row == activeRow
-                    val color = if (isActive) afColor else Color.White.copy(alpha = 0.32f)
-                    val half = if (isActive) activeBracket / 2f else bracket / 2f
-                    val stroke = if (isActive) 1.8.dp.toPx() else 1.dp.toPx()
-                    drawBracketCorners(cx, cy, half, color, stroke)
+                    val x = originX + col * (cell + gap)
+                    val y = originY + row * (cell + gap)
+                    if (fillAlpha > 0f) {
+                        drawRect(
+                            color = frameColor.copy(alpha = fillAlpha),
+                            topLeft = Offset(x, y),
+                            size = androidx.compose.ui.geometry.Size(cell, cell)
+                        )
+                    }
+                    drawRect(
+                        color = frameColor,
+                        topLeft = Offset(x, y),
+                        size = androidx.compose.ui.geometry.Size(cell, cell),
+                        style = Stroke(width = stroke)
+                    )
                 }
             }
-        }
-
-        // Exact tap-to-focus bracket: small and precise, same size class as
-        // the AF grid cells (never an oversized central rectangle), and hidden
-        // in manual focus where peaking indicates focus instead.
-        if (!manualFocus) {
-            val fx = left + focusX.coerceIn(0f, 1f) * rw
-            val fy = top + focusY.coerceIn(0f, 1f) * rh
-            val half = 13.dp.toPx()
-            drawBracketCorners(fx, fy, half, afColor, 1.8.dp.toPx())
-            drawCircle(color = afColor, radius = 1.8.dp.toPx(), center = Offset(fx, fy))
         }
     }
 }

@@ -51,7 +51,14 @@ Same skeleton, distinct information:
 
 ## Overlays
 
-- AF: small corner brackets (13dp half-size at tap point; 7×5 grid of 8dp
-  brackets when AF PTS on). Color strictly from `CONTROL_AF_STATE`.
+- AF: Sony-style multi-point array — a compact 5×3 cluster of thin 9dp square
+  frames (5dp gaps) centered on the active focus region and following
+  tap-to-focus. Inactive/idle = subtle white (38% alpha); the whole cluster
+  takes the real `CONTROL_AF_STATE` color: green when locked/passive-focused,
+  amber while scanning/searching, red on focus failure. This is a truthful
+  visualization of the active AF/metering region plus real focus state, not a
+  claim of per-point physical sensor readout (Android does not expose the
+  sensor AF layout on this device). Hidden in MF, where focus peaking takes
+  over. Toggle with AF PTS (on by default).
 - Histogram top-right, peaking dots only in MF with PEAK on.
 - Zoom: text-only right-edge column, hidden while any panel/tray is open.
