@@ -63,6 +63,9 @@ class SmoothCamSoftEis(context: Context) : SensorEventListener {
 
     fun setHorizonMode(mode: Int) {
         horizonMode = mode.coerceIn(HORIZON_OFF, HORIZON_360)
+        // Reflect the change immediately: leaving horizon lock must snap the
+        // preview back to 0 degrees instead of waiting for the next sensor event.
+        if (previewStabilizationEnabled) applyPreviewWarp() else resetPreview(previewView)
     }
 
     fun setFrontCamera(front: Boolean) {
@@ -204,7 +207,14 @@ class SmoothCamSoftEis(context: Context) : SensorEventListener {
             view.scaleY = scale
             view.translationX = -shiftX
             view.translationY = -shiftY
-            view.rotation = (-smoothedRollDeg * stabilizationStrength).coerceIn(-25f, 25f)
+            // Rotation is ONLY applied when the user explicitly enables horizon
+            // lock. Applying it in normal stabilisation made the preview appear
+            // to spin ("frame muter"). Default OFF => always upright.
+            view.rotation = if (horizonMode == HORIZON_OFF) {
+                0f
+            } else {
+                (-smoothedRollDeg * stabilizationStrength).coerceIn(-25f, 25f)
+            }
         }
     }
 

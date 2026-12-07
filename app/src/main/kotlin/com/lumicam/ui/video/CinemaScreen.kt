@@ -47,12 +47,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lumicam.camera.core.CameraManager
+import com.lumicam.camera.engine.AfArea
 import com.lumicam.camera.engine.AfMode
 import com.lumicam.camera.engine.CameraTelemetry
 import com.lumicam.camera.engine.DeviceCapabilities
 import com.lumicam.camera.engine.ExposureFormat
 import com.lumicam.camera.engine.ProVideoSettings
 import com.lumicam.camera.engine.RecordingStats
+import com.lumicam.camera.engine.VideoProfile
 import com.lumicam.camera.manual.WhiteBalanceMode
 import com.lumicam.camera.video.VideoFrameRate
 import com.lumicam.camera.video.VideoResolution
@@ -86,7 +88,7 @@ import kotlinx.coroutines.withContext
 private enum class CinemaParam { RES, FPS, SHUTTER, ISO, WB, FOCUS, STAB }
 
 @Composable
-fun CinemaScreen() {
+fun CinemaScreen(onOpenGallery: () -> Unit = {}) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -145,6 +147,7 @@ fun CinemaScreen() {
 
     suspend fun resolveLut(name: String?): CubeLut? {
         if (name == null) return null
+        com.lumicam.processing.filters.BuiltInLuts.find(name)?.let { return it }
         if (name == APPLE_LOG_NAME) {
             return withContext(Dispatchers.IO) {
                 runCatching {
@@ -217,6 +220,10 @@ fun CinemaScreen() {
         }
         cameraManager.setOnTelemetry { telemetry = it }
         cameraManager.setOnRecordingStats { stats = it }
+        cameraManager.setOnAfTrack { x, y ->
+            focusX = x
+            focusY = y
+        }
         cameraManager.setOnHistogram { histogramBins = it }
         cameraManager.setOnPeakingData { scores, cols, rows ->
             peakingScores = scores
@@ -307,7 +314,7 @@ fun CinemaScreen() {
                         )
                         focusX = ((offset.x - rect.left) / rect.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
                         focusY = ((offset.y - rect.top) / rect.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        cameraManager.focusAt(viewNx, viewNy)
+                        cameraManager.focusAt(viewNx, viewNy, focusX, focusY)
                         if (settings.afMode == AfMode.MF) {
                             applySettings(settings.copy(afMode = AfMode.AF_S))
                         }
@@ -322,6 +329,7 @@ fun CinemaScreen() {
                 showGuides = showGuides,
                 showAfPoints = showAfPoints,
                 manualFocus = settings.afMode == AfMode.MF,
+                afArea = settings.afArea,
                 previewAspect = 0.5625f
             )
             val scores = peakingScores
@@ -643,26 +651,26 @@ fun CinemaScreen() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                // Gallery thumbnail (bottom-left) — the only way to open the gallery.
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xFF121215))
+                            .border(1.dp, LumicamColors.Line, RoundedCornerShape(5.dp))
+                            .clickable { onOpenGallery() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("▦", color = Color.White, fontSize = 18.sp)
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "MENU",
-                        color = if (showPanel) LumicamColors.Amber else Color.White.copy(alpha = 0.8f),
+                        text = "GALLERY",
+                        color = Color.White.copy(alpha = 0.8f),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .clickable {
-                                showPanel = !showPanel
-                                if (showPanel) {
-                                    selectedParam = null
-                                    showLut = false
-                                }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
-                    TechValue(
-                        "∠${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}°",
-                        color = LumicamColors.TextSecondary
+                        fontFamily = FontFamily.Monospace
                     )
                 }
 
@@ -699,20 +707,73 @@ fun CinemaScreen() {
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF121215).copy(alpha = 0.85f))
-                            .border(1.dp, LumicamColors.Line, CircleShape)
-                            .clickable {
-                                cameraManager.switchCamera()
-                                zoom = minZoom
-                                cameraManager.setZoom(minZoom)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("⇄", color = Color.White, fontSize = 17.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Lens switch — clearly labelled LENS.
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF121215).copy(alpha = 0.85f))
+                                    .border(1.dp, LumicamColors.Line, CircleShape)
+                                    .clickable {
+                                        cameraManager.switchCamera()
+                                        zoom = minZoom
+                                        cameraManager.setZoom(minZoom)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("⇄", color = Color.White, fontSize = 17.sp)
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "LENS",
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+
+                        // Menu — separate from the lens switch.
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (showPanel) LumicamColors.Amber.copy(alpha = 0.20f)
+                                        else Color(0xFF121215).copy(alpha = 0.85f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (showPanel) LumicamColors.Amber else LumicamColors.Line,
+                                        CircleShape
+                                    )
+                                    .clickable {
+                                        showPanel = !showPanel
+                                        if (showPanel) {
+                                            selectedParam = null
+                                            showLut = false
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "≡",
+                                    color = if (showPanel) LumicamColors.Amber else Color.White,
+                                    fontSize = 18.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "MENU",
+                                color = if (showPanel) LumicamColors.Amber else Color.White.copy(alpha = 0.8f),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     if (isRecording) {
@@ -868,6 +929,30 @@ private fun CinemaAdjustment(
                         enabled = capabilities.minimumFocusDiopters > 0f,
                         onValueChange = { onChange(settings.copy(focusDiopters = it)) }
                     )
+                } else {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TechLabel("AF AREA", color = LumicamColors.TextDim)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AfArea.values().forEach { area ->
+                            ToolToggleChip(
+                                label = area.label,
+                                selected = settings.afArea == area
+                            ) {
+                                onChange(settings.copy(afArea = area))
+                            }
+                        }
+                    }
+                    AdjustmentNote(
+                        if (settings.afArea == AfArea.TRACK) {
+                            "Tap a subject to lock once; the AF array then follows it while continuous AF keeps focus."
+                        } else {
+                            settings.afArea.description + " Centred on the tap/metering point."
+                        }
+                    )
                 }
             }
             CinemaParam.STAB -> {
@@ -942,6 +1027,41 @@ private fun CinemaExtrasContent(
         color = LumicamColors.TextDim,
         fontSize = 10.sp,
         fontFamily = FontFamily.Monospace
+    )
+
+    SectionTitle("VIDEO PROFILE")
+    SegmentedControl(
+        options = VideoProfile.values().map { it.label },
+        selectedIndex = VideoProfile.values().indexOf(settings.videoProfile),
+        onSelect = { onChange(settings.copy(videoProfile = VideoProfile.values()[it])) }
+    )
+    Text(
+        text = when {
+            settings.videoProfile == VideoProfile.NORMAL ->
+                "Standard device tone mapping. Recording equals the normal camera look."
+            !capabilities.supportsContrastCurveTonemap ->
+                "This camera does not expose the contrast-curve tone map mode, so FLAT/LOG cannot be baked. Recording stays normal."
+            settings.videoProfile == VideoProfile.FLAT ->
+                "Baked lower-contrast tone curve in the recording. Easier to grade; not a certified log transfer."
+            else ->
+                "Baked log-like tone curve (LUMICAM LOG) written into the recording. Not certified S-Log; use the LUMICAM LOG RESTORE LUT to normalise."
+        },
+        color = if (settings.videoProfile != VideoProfile.NORMAL && !capabilities.supportsContrastCurveTonemap) {
+            LumicamColors.Amber
+        } else {
+            LumicamColors.TextDim
+        },
+        fontSize = 10.sp,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier.padding(top = 4.dp)
+    )
+
+    SectionTitle("HORIZON")
+    ToggleRow(
+        label = "HORIZON LOCK",
+        description = "Software preview levelling (SW/ENH stabilization). Only rotates when enabled.",
+        checked = settings.horizonLock,
+        onCheckedChange = { onChange(settings.copy(horizonLock = it)) }
     )
 
     SectionTitle("EXPOSURE")

@@ -54,6 +54,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.lumicam.camera.core.CameraManager
+import com.lumicam.camera.engine.AfArea
 import com.lumicam.camera.engine.AfMode
 import com.lumicam.camera.engine.CameraTelemetry
 import com.lumicam.camera.engine.CaptureAspect
@@ -146,6 +147,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
 
     suspend fun resolveLut(name: String?): CubeLut? {
         if (name == null) return null
+        com.lumicam.processing.filters.BuiltInLuts.find(name)?.let { return it }
         if (name == APPLE_LOG_NAME) {
             return withContext(Dispatchers.IO) {
                 runCatching {
@@ -232,6 +234,12 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
         cameraManager.setOnCountdown { value ->
             countdown = if (value > 0) value else null
         }
+        cameraManager.setOnAfTrack { x, y ->
+            // The manager only emits this while the real subject tracker is
+            // active (AF TRACK, non-MF). Move the AF array with the subject.
+            focusX = x
+            focusY = y
+        }
         cameraManager.setOnHistogram { bins -> histogramBins = bins }
         cameraManager.setOnPeakingData { scores, cols, rows ->
             peakingScores = scores
@@ -310,7 +318,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                         )
                         focusX = ((offset.x - rect.left) / rect.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
                         focusY = ((offset.y - rect.top) / rect.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        cameraManager.focusAt(viewNx, viewNy)
+                        cameraManager.focusAt(viewNx, viewNy, focusX, focusY)
                         if (settings.afMode == AfMode.MF) {
                             applySettings(settings.copy(afMode = AfMode.AF_S))
                         }
@@ -325,6 +333,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 showGuides = showGuides,
                 showAfPoints = showAfPoints,
                 manualFocus = settings.afMode == AfMode.MF,
+                afArea = settings.afArea,
                 previewAspect = if (settings.aspect == CaptureAspect.RATIO_16_9) 0.5625f else 0.75f
             )
             val scores = peakingScores
@@ -709,39 +718,76 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF121215).copy(alpha = 0.85f))
-                            .border(1.dp, LumicamColors.Line, CircleShape)
-                            .clickable {
-                                cameraManager.switchCamera()
-                                zoom = minZoom
-                                cameraManager.setZoom(minZoom)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("⇄", color = Color.White, fontSize = 17.sp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Lens switch (real camera selector) — clearly labelled LENS.
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF121215).copy(alpha = 0.85f))
+                                .border(1.dp, LumicamColors.Line, CircleShape)
+                                .clickable {
+                                    cameraManager.switchCamera()
+                                    zoom = minZoom
+                                    cameraManager.setZoom(minZoom)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("⇄", color = Color.White, fontSize = 17.sp)
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "LENS",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace
+                        )
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "MENU",
-                        color = if (showPanel) LumicamColors.Amber else Color.White.copy(alpha = 0.8f),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .clickable {
-                                showPanel = !showPanel
-                                if (showPanel) {
-                                    selectedParam = null
-                                    showLut = false
-                                }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+
+                    // Menu — opens capture settings. Separate from the lens switch.
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (showPanel) LumicamColors.Amber.copy(alpha = 0.20f)
+                                    else Color(0xFF121215).copy(alpha = 0.85f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (showPanel) LumicamColors.Amber else LumicamColors.Line,
+                                    CircleShape
+                                )
+                                .clickable {
+                                    showPanel = !showPanel
+                                    if (showPanel) {
+                                        selectedParam = null
+                                        showLut = false
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "≡",
+                                color = if (showPanel) LumicamColors.Amber else Color.White,
+                                fontSize = 18.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "MENU",
+                            color = if (showPanel) LumicamColors.Amber else Color.White.copy(alpha = 0.8f),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                 }
             }
         }
@@ -869,6 +915,24 @@ private fun PhotoAdjustment(
                         }
                     }
                 )
+                if (settings.afMode != AfMode.MF) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TechLabel("AF AREA", color = LumicamColors.TextDim)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AfArea.values().forEach { area ->
+                            ToolToggleChip(
+                                label = area.label,
+                                selected = settings.afArea == area
+                            ) {
+                                onChange(settings.copy(afArea = area))
+                            }
+                        }
+                    }
+                }
                 if (settings.afMode == AfMode.MF) {
                     ValueSlider(
                         label = "FOCUS DISTANCE",
@@ -886,11 +950,20 @@ private fun PhotoAdjustment(
                     )
                 } else {
                     Text(
-                        text = "Tap the viewfinder to move the active focus region.",
+                        text = when (settings.afArea) {
+                            AfArea.TRACK ->
+                                "Tap a subject to lock it once; the AF array then follows it. Continuous AF keeps focus."
+                            AfArea.WIDE ->
+                                "Full-frame AF area centred on the metering point."
+                            AfArea.ZONE ->
+                                "3x3 AF zone around the metering point."
+                            AfArea.SPOT ->
+                                "Single precise AF spot at the metering point."
+                        },
                         color = LumicamColors.TextDim,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(top = 4.dp)
+                        modifier = Modifier.padding(top = 6.dp)
                     )
                 }
             }

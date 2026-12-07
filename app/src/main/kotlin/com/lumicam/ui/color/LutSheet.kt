@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumicam.processing.color.LutEntry
+import com.lumicam.processing.filters.BuiltInLuts
 import com.lumicam.ui.components.TechLabel
 import com.lumicam.ui.components.ToggleRow
 import com.lumicam.ui.components.ValueSlider
@@ -339,6 +340,18 @@ fun LutTray(
                 },
                 onToggleFavorite = null
             )
+            BuiltInLuts.all.forEach { lut ->
+                LutCard(
+                    name = lut.name,
+                    selected = pendingName == lut.name,
+                    favorite = false,
+                    onClick = {
+                        pendingName = lut.name
+                        onPreviewSelect(lut.name)
+                    },
+                    onToggleFavorite = null
+                )
+            }
             entries.forEach { entry ->
                 LutCard(
                     name = entry.name,

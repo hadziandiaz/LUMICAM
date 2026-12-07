@@ -21,6 +21,36 @@ enum class AfMode(val label: String) {
     MF("MF")
 }
 
+/**
+ * Size / pattern of the active AF area.
+ *
+ * These are visualisations of the real Camera2 AF state plus the real active
+ * metering region. Android on this device reports one AF region, so the
+ * multi-point patterns are a truthful software view of the AF area, not a
+ * per-point physical sensor readout.
+ */
+enum class AfArea(val label: String, val description: String) {
+    WIDE("WIDE", "Full-frame AF area"),
+    ZONE("ZONE", "Centre 3x3 AF zone"),
+    SPOT("SPOT", "Small centre AF spot"),
+    TRACK("TRACK", "AF array follows the detected subject")
+}
+
+/** Baked video tone mapping profile. */
+enum class VideoProfile(
+    val label: String,
+    val short: String,
+    val description: String
+) {
+    NORMAL("NORMAL", "STD", "Standard camera tone mapping"),
+    FLAT("FLAT", "FLAT", "Lower contrast for easier grading"),
+    LOG(
+        "LUMICAM LOG",
+        "LOG",
+        "Baked flat log-like tone curve in the recording (not certified S-Log)"
+    )
+}
+
 enum class FlashSetting(val label: String) {
     OFF("OFF"),
     AUTO("AUTO"),
@@ -52,7 +82,8 @@ data class PhotoCaptureSettings(
     val shutterNs: Long = 16_666_667L,
     val evSteps: Int = 0,
     val whiteBalance: WhiteBalanceMode = WhiteBalanceMode.AUTO,
-    val afMode: AfMode = AfMode.AF_S,
+    val afMode: AfMode = AfMode.AF_C,
+    val afArea: AfArea = AfArea.TRACK,
     val focusDiopters: Float = 0f,
     val flash: FlashSetting = FlashSetting.OFF,
     val aspect: CaptureAspect = CaptureAspect.RATIO_4_3,
@@ -80,8 +111,11 @@ data class ProVideoSettings(
     val evSteps: Int = 0,
     val whiteBalance: WhiteBalanceMode = WhiteBalanceMode.AUTO,
     val afMode: AfMode = AfMode.AF_C,
+    val afArea: AfArea = AfArea.TRACK,
     val focusDiopters: Float = 0f,
-    val stabilization: StabilizationMode = StabilizationMode.OFF
+    val stabilization: StabilizationMode = StabilizationMode.OFF,
+    val videoProfile: VideoProfile = VideoProfile.NORMAL,
+    val horizonLock: Boolean = false
 )
 
 /** Snapshot of the current camera's real capabilities. */
@@ -110,7 +144,12 @@ data class DeviceCapabilities(
     val focalLengths: List<Float> = emptyList(),
     val fpsRanges: List<IntRange> = emptyList(),
     val supportedPhotoSizes: List<Pair<Int, Int>> = emptyList(),
-    val supportedVideoSizes: List<Pair<Int, Int>> = emptyList()
+    val supportedVideoSizes: List<Pair<Int, Int>> = emptyList(),
+    /** Clockwise rotation needed to make the sensor buffer upright. */
+    val sensorOrientation: Int = 0,
+    /** 0 when the camera does not advertise the contrast-curve tone map mode. */
+    val maxTonemapCurvePoints: Int = 0,
+    val supportsContrastCurveTonemap: Boolean = false
 ) {
     val isoMax: Int get() = isoRange.last.coerceAtLeast(isoRange.first)
     fun supportsFps(fps: Int): Boolean =

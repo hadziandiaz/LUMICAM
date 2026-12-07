@@ -67,7 +67,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun GalleryScreen(
     onApplyGrade: (ColorGradeSettings) -> Unit = {},
-    onOpenCamera: () -> Unit = {}
+    onOpenCamera: () -> Unit = {},
+    onClose: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -114,6 +115,10 @@ fun GalleryScreen(
 
     LaunchedEffect(Unit) {
         refresh()
+    }
+
+    onClose?.let { close ->
+        BackHandler(enabled = selected == null) { close() }
     }
 
     val filtered = when (filterIndex) {

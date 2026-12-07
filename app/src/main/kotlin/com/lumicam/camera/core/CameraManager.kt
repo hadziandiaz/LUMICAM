@@ -13,6 +13,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.TonemapCurve
 import android.media.ExifInterface
 import android.media.MediaRecorder
 import android.net.Uri
@@ -55,6 +56,7 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.lumicam.camera.engine.AfArea
 import com.lumicam.camera.engine.AfMode
 import com.lumicam.camera.engine.CameraTelemetry
 import com.lumicam.camera.engine.CaptureAspect
@@ -65,8 +67,10 @@ import com.lumicam.camera.engine.PhotoMode
 import com.lumicam.camera.engine.PhotoResolution
 import com.lumicam.camera.engine.ProVideoSettings
 import com.lumicam.camera.engine.RecordingStats
+import com.lumicam.camera.engine.VideoProfile
 import com.lumicam.camera.manual.WhiteBalanceMode
 import com.lumicam.camera.raw.Camera2RawCaptureManager
+import com.lumicam.camera.raw.RawCaptureConfig
 import com.lumicam.camera.video.VideoFrameRate
 import com.lumicam.camera.video.VideoResolution
 import com.lumicam.processing.advanced.AIEnhancementProcessor
@@ -109,6 +113,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.ln
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -147,6 +152,7 @@ class CameraManager(private val context: Context) {
     private var onTelemetry: ((CameraTelemetry) -> Unit)? = null
     private var onRecordingStats: ((RecordingStats) -> Unit)? = null
     private var onCountdown: ((Int) -> Unit)? = null
+    private var onAfTrack: ((Float, Float) -> Unit)? = null
 
     // Processing pipeline
     private val filterEngine = FilterEngine()
@@ -205,6 +211,13 @@ class CameraManager(private val context: Context) {
     private var lastAnalysisAt = 0L
     private var lastLutFrameAt = 0L
 
+    // Subject tracking (real luma block tracker, analysis frames only)
+    private val subjectTracker = SubjectTracker()
+    @Volatile private var subjectTrackingEnabled = false
+    private var lastTrackAt = 0L
+    @Volatile private var lastImageRotationDeg: Int? = null
+    private var sensorOrientationDeg = 0
+
     // Capture jobs
     private var captureJob: Job? = null
     private var focusPullJob: Job? = null
@@ -258,6 +271,10 @@ class CameraManager(private val context: Context) {
 
     private fun bindPhotoMode(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
         activeUseCase = ActiveUseCase.PHOTO
+        // AF TRACK mode needs analysis frames to move the AF array with the subject.
+        subjectTrackingEnabled = shouldTrackSubject()
+        analysisEnabled = analysisEnabled || subjectTrackingEnabled
+        subjectTracker.reset(0.5f, 0.5f)
         val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
 
         val previewBuilder = Preview.Builder()
@@ -342,6 +359,9 @@ class CameraManager(private val context: Context) {
         useAnalysis: Boolean = analysisEnabled
     ) {
         activeUseCase = ActiveUseCase.VIDEO
+        subjectTrackingEnabled = shouldTrackSubject()
+        if (useAnalysis || subjectTrackingEnabled) analysisEnabled = true
+        subjectTracker.reset(0.5f, 0.5f)
         val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
 
         val previewBuilder = Preview.Builder()
@@ -480,6 +500,10 @@ class CameraManager(private val context: Context) {
         val software = stabilizationMode == StabilizationMode.SOFTWARE ||
             stabilizationMode == StabilizationMode.HYBRID
         softEis.setStrength(stabilizationStrength)
+        softEis.setHorizonMode(
+            if (videoSettings.horizonLock) SmoothCamSoftEis.HORIZON_LEVEL
+            else SmoothCamSoftEis.HORIZON_OFF
+        )
         softEis.setStabilizationEnabled(software)
     }
 
@@ -546,6 +570,13 @@ class CameraManager(private val context: Context) {
                 ?.map { it.width to it.height } ?: emptyList()
             val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                 ?.map { it.lower..it.upper } ?: emptyList()
+            val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+            val tonemapModes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+                ?.toList() ?: emptyList()
+            val maxCurvePoints = chars.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 0
+            val supportsCurve = tonemapModes.contains(CameraCharacteristics.TONEMAP_MODE_CONTRAST_CURVE) &&
+                maxCurvePoints >= 2
+            sensorOrientationDeg = sensorOrientation
             val zoomState = camera?.cameraInfo?.zoomState?.value
 
             DeviceCapabilities(
@@ -571,7 +602,10 @@ class CameraManager(private val context: Context) {
                 focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.toList() ?: emptyList(),
                 fpsRanges = fpsRanges,
                 supportedPhotoSizes = photoSizes,
-                supportedVideoSizes = videoSizes
+                supportedVideoSizes = videoSizes,
+                sensorOrientation = sensorOrientation,
+                maxTonemapCurvePoints = maxCurvePoints,
+                supportsContrastCurveTonemap = supportsCurve
             )
         } catch (exc: Exception) {
             Log.e(TAG, "Capability detection failed", exc)
@@ -634,6 +668,7 @@ class CameraManager(private val context: Context) {
         return try {
             ImageAnalysis.Builder()
                 .setTargetResolution(Size(640, 480))
+                .setTargetRotation(lastPreviewView?.display?.rotation ?: Surface.ROTATION_0)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                 .build()
                 .also { it.setAnalyzer(analysisExecutor, frameAnalyzer) }
@@ -655,6 +690,32 @@ class CameraManager(private val context: Context) {
 
     private fun processAnalysisFrame(image: ImageProxy) {
         val now = SystemClock.elapsedRealtime()
+        lastImageRotationDeg = image.imageInfo.rotationDegrees
+
+        if (subjectTrackingEnabled && now - lastTrackAt >= 70L) {
+            lastTrackAt = now
+            try {
+                val yPlane = image.planes[0]
+                val anchor = subjectTracker.update(
+                    yPlane.buffer.duplicate(),
+                    image.width,
+                    image.height,
+                    yPlane.rowStride,
+                    yPlane.pixelStride
+                )
+                if (anchor != null) {
+                    val mapped = sensorToDisplay(
+                        anchor[0], anchor[1],
+                        image.imageInfo.rotationDegrees,
+                        isFrontCameraActive()
+                    )
+                    mainExecutor.execute { onAfTrack?.invoke(mapped[0], mapped[1]) }
+                }
+            } catch (exc: Exception) {
+                Log.w(TAG, "Subject tracking frame failed", exc)
+            }
+        }
+
         if ((histogramEnabled || peakingEnabled) && now - lastAnalysisAt >= 120L) {
             lastAnalysisAt = now
             val yPlane = image.planes[0]
@@ -797,8 +858,72 @@ class CameraManager(private val context: Context) {
 
     fun setOnLutPreviewFrame(callback: (Bitmap) -> Unit) { onLutPreviewFrame = callback }
 
+    /** Real subject-tracker position in upright, non-mirrored preview coordinates. */
+    fun setOnAfTrack(callback: (Float, Float) -> Unit) { onAfTrack = callback }
+
+    private fun shouldTrackSubject(): Boolean {
+        val enabled = if (activeUseCase == ActiveUseCase.VIDEO) {
+            videoSettings.afArea == AfArea.TRACK && videoSettings.afMode != AfMode.MF
+        } else {
+            photoSettings.afArea == AfArea.TRACK && photoSettings.afMode != AfMode.MF
+        }
+        return enabled
+    }
+
+    private fun syncSubjectTracking() {
+        val was = subjectTrackingEnabled
+        subjectTrackingEnabled = shouldTrackSubject()
+        if (subjectTrackingEnabled && !was) subjectTracker.reset(0.5f, 0.5f)
+        ensureAnalysisBinding()
+    }
+
+    /**
+     * Map a sensor-normalised point to the upright preview. [rotationDegrees] is
+     * the real ImageProxy rotation; front previews are mirrored horizontally.
+     */
+    private fun sensorToDisplay(
+        sx: Float,
+        sy: Float,
+        rotationDegrees: Int,
+        front: Boolean
+    ): FloatArray {
+        var dx: Float
+        var dy: Float
+        when (((rotationDegrees % 360) + 360) % 360) {
+            90 -> { dx = 1f - sy; dy = sx }
+            180 -> { dx = 1f - sx; dy = 1f - sy }
+            270 -> { dx = sy; dy = 1f - sx }
+            else -> { dx = sx; dy = sy }
+        }
+        if (front) dx = 1f - dx
+        return floatArrayOf(dx.coerceIn(0f, 1f), dy.coerceIn(0f, 1f))
+    }
+
+    private fun displayToSensor(
+        dxIn: Float,
+        dy: Float,
+        rotationDegrees: Int,
+        front: Boolean
+    ): FloatArray {
+        val dx = if (front) 1f - dxIn else dxIn
+        return when (((rotationDegrees % 360) + 360) % 360) {
+            90 -> floatArrayOf(dy, 1f - dx)
+            180 -> floatArrayOf(1f - dx, 1f - dy)
+            270 -> floatArrayOf(1f - dy, dx)
+            else -> floatArrayOf(dx, dy)
+        }
+    }
+
+    private fun seedAfTrack(displayX: Float, displayY: Float) {
+        val rotation = lastImageRotationDeg ?: sensorOrientationDeg
+        val sensor = displayToSensor(displayX, displayY, rotation, isFrontCameraActive())
+        subjectTracker.reset(sensor[0], sensor[1])
+        mainExecutor.execute { onAfTrack?.invoke(displayX, displayY) }
+    }
+
     private fun ensureAnalysisBinding() {
-        val want = histogramEnabled || peakingEnabled || lutPreviewEnabled
+        subjectTrackingEnabled = shouldTrackSubject()
+        val want = histogramEnabled || peakingEnabled || lutPreviewEnabled || subjectTrackingEnabled
         if (want == analysisEnabled) return
         analysisEnabled = want
         if (activeUseCase == ActiveUseCase.VIDEO) rebindVideoModeInternal() else rebindPhotoModeInternal()
@@ -904,6 +1029,10 @@ class CameraManager(private val context: Context) {
             )
         }
 
+        if (isVideo) {
+            applyVideoToneProfile(builder)
+        }
+
         val fps = videoFpsOverride ?: if (isVideo) videoSettings.frameRate.fps else null
         if (fps != null && fps > 0) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
@@ -940,6 +1069,62 @@ class CameraManager(private val context: Context) {
         WhiteBalanceMode.SHADE -> CaptureRequest.CONTROL_AWB_MODE_SHADE
     }
 
+    /**
+     * Bakes FLAT / LUMICAM LOG into the recorded video using the device's real
+     * contrast-curve tone map mode. This is a genuine capture-request tone
+     * curve, not a preview-only filter. It is not a certified S-Log transfer.
+     */
+    private fun applyVideoToneProfile(builder: CaptureRequestOptions.Builder) {
+        val profile = videoSettings.videoProfile
+        if (profile == VideoProfile.NORMAL || !capabilities.supportsContrastCurveTonemap) {
+            builder.setCaptureRequestOption(
+                CaptureRequest.TONEMAP_MODE,
+                CaptureRequest.TONEMAP_MODE_FAST
+            )
+            return
+        }
+        builder.setCaptureRequestOption(
+            CaptureRequest.TONEMAP_MODE,
+            CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE
+        )
+        builder.setCaptureRequestOption(
+            CaptureRequest.TONEMAP_CURVE,
+            buildToneCurve(profile)
+        )
+    }
+
+    private fun buildToneCurve(profile: VideoProfile): TonemapCurve {
+        val points = capabilities.maxTonemapCurvePoints.coerceIn(2, 64)
+        val red = FloatArray(points * 2)
+        val green = FloatArray(points * 2)
+        val blue = FloatArray(points * 2)
+        for (i in 0 until points) {
+            val x = i / (points - 1f)
+            val y = when (profile) {
+                VideoProfile.LOG -> logCurve(x)
+                VideoProfile.FLAT -> flatCurve(x)
+                else -> x
+            }
+            red[i * 2] = x
+            red[i * 2 + 1] = y
+            green[i * 2] = x
+            green[i * 2 + 1] = y
+            blue[i * 2] = x
+            blue[i * 2 + 1] = y
+        }
+        return TonemapCurve(red, green, blue)
+    }
+
+    private fun logCurve(x: Float): Float {
+        val v = (ln(1.0 + 9.0 * x) / ln(10.0)).toFloat()
+        return (0.055f + 0.90f * v).coerceIn(0f, 1f)
+    }
+
+    private fun flatCurve(x: Float): Float {
+        val v = Math.pow(x.toDouble(), 0.82).toFloat()
+        return (0.03f + 0.93f * v).coerceIn(0f, 1f)
+    }
+
     private fun applyExposureCompensation() {
         val state = camera?.cameraInfo?.exposureState ?: return
         if (!state.isExposureCompensationSupported) return
@@ -962,7 +1147,7 @@ class CameraManager(private val context: Context) {
     // Focus and zoom
     // ---------------------------------------------------------------------
 
-    fun focusAt(x: Float, y: Float) {
+    fun focusAt(x: Float, y: Float, previewX: Float = x, previewY: Float = y) {
         val previewView = lastPreviewView ?: return
         val width = previewView.width
         val height = previewView.height
@@ -989,6 +1174,9 @@ class CameraManager(private val context: Context) {
             photoSettings = photoSettings.copy(afMode = AfMode.AF_S)
             applyLiveControls()
         }
+        // Seed the visual subject tracker at the tapped point; continuous AF
+        // keeps the physical focus locked while the tracker follows movement.
+        seedAfTrack(previewX, previewY)
     }
 
     fun setManualFocusDistance(diopters: Float) {
@@ -1100,6 +1288,7 @@ class CameraManager(private val context: Context) {
             imageCapture?.flashMode = flashModeFor(settings.flash)
             applyLiveControls()
             applyExposureCompensation()
+            if (camera != null) syncSubjectTracking()
         }
     }
 
@@ -1120,6 +1309,7 @@ class CameraManager(private val context: Context) {
         } else {
             applyLiveControls(videoFpsOverride = settings.frameRate.fps)
             applyExposureCompensation()
+            if (camera != null) syncSubjectTracking()
         }
     }
 
@@ -1472,6 +1662,45 @@ class CameraManager(private val context: Context) {
         imageCapture = null
         videoCapture = null
         camera = null
+        // Give CameraX a moment to fully release the camera device before
+        // opening it directly with Camera2, otherwise openCamera can race.
+        delay(250)
+
+        val displayRotation = lastPreviewView?.display?.rotation ?: Surface.ROTATION_0
+        val displayDeg = when (displayRotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        val sensorDeg = capabilities.sensorOrientation
+        val jpegOrientation = if (isFrontCameraActive()) {
+            (sensorDeg + displayDeg) % 360
+        } else {
+            ((sensorDeg - displayDeg) % 360 + 360) % 360
+        }
+        val manualRaw = photoSettings.isManualExposure
+        val rawIso = if (manualRaw) {
+            if (photoSettings.mode == PhotoMode.S) lastMeteredIso ?: photoSettings.iso
+            else photoSettings.iso
+        } else {
+            null
+        }
+        val rawConfig = RawCaptureConfig(
+            iso = rawIso,
+            shutterNs = if (manualRaw) photoSettings.shutterNs else null,
+            afMode = afModeFor(photoSettings.afMode),
+            focusDiopters = if (photoSettings.afMode == AfMode.MF) photoSettings.focusDiopters else null,
+            awbMode = awbModeFor(photoSettings.whiteBalance),
+            evSteps = photoSettings.evSteps,
+            jpegQuality = photoSettings.jpegQuality,
+            orientationDegrees = jpegOrientation,
+            flashMode = when (photoSettings.flash) {
+                FlashSetting.AUTO -> 1
+                FlashSetting.ON -> 2
+                else -> 0
+            }
+        )
 
         try {
             val result = suspendCancellableCoroutine<Pair<File, File?>> { continuation ->
@@ -1488,7 +1717,8 @@ class CameraManager(private val context: Context) {
                                 continuation.resumeWithException(IllegalStateException(message))
                             }
                         },
-                        cameraId = rawCameraId
+                        cameraId = rawCameraId,
+                        config = rawConfig
                     )
                 } else {
                     rawManager.captureRawDng(
@@ -1501,7 +1731,8 @@ class CameraManager(private val context: Context) {
                                 continuation.resumeWithException(IllegalStateException(message))
                             }
                         },
-                        cameraId = rawCameraId
+                        cameraId = rawCameraId,
+                        config = rawConfig
                     )
                 }
             }

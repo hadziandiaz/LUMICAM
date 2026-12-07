@@ -1,5 +1,6 @@
 package com.lumicam.ui.app
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -40,8 +41,7 @@ import com.lumicam.ui.video.CinemaScreen
 
 enum class AppSection(val label: String) {
     PHOTO("PHOTO"),
-    VIDEO("VIDEO"),
-    GALLERY("GALLERY")
+    VIDEO("VIDEO")
 }
 
 /** Shared holder so a gallery grade can be applied by the next photo capture. */
@@ -55,6 +55,7 @@ fun LumicamApp() {
     val permissionManager = remember { CameraPermissionManager(context.applicationContext) }
     var hasPermissions by remember { mutableStateOf(permissionManager.hasAllPermissions()) }
     var section by remember { mutableStateOf(AppSection.PHOTO) }
+    var galleryOpen by remember { mutableStateOf(false) }
     val gradeStore = remember { CaptureGradeStore() }
 
     val launcher = rememberLauncherForActivityResult(
@@ -69,6 +70,10 @@ fun LumicamApp() {
         }
     }
 
+    // Gallery is a camera overlay, not a tab. Hardware back returns to the
+    // viewfinder while the gallery (or its editor/detail) does not consume it.
+    BackHandler(enabled = galleryOpen) { galleryOpen = false }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -82,26 +87,35 @@ fun LumicamApp() {
                     hasStorage = permissionManager.hasStoragePermission(),
                     onRequest = { launcher.launch(permissionManager.getRequiredPermissions()) }
                 )
+            } else if (galleryOpen) {
+                GalleryScreen(
+                    onApplyGrade = { gradeStore.grade = it },
+                    onOpenCamera = {
+                        galleryOpen = false
+                        section = AppSection.PHOTO
+                    },
+                    onClose = { galleryOpen = false }
+                )
             } else {
                 when (section) {
                     AppSection.PHOTO -> PhotoScreen(
-                        onOpenGallery = { section = AppSection.GALLERY },
+                        onOpenGallery = { galleryOpen = true },
                         captureGrade = gradeStore.grade
                     )
-                    AppSection.VIDEO -> CinemaScreen()
-                    AppSection.GALLERY -> GalleryScreen(
-                        onApplyGrade = { gradeStore.grade = it },
-                        onOpenCamera = { section = AppSection.PHOTO }
+                    AppSection.VIDEO -> CinemaScreen(
+                        onOpenGallery = { galleryOpen = true }
                     )
                 }
             }
         }
 
-        SectionTabs(
-            selected = section,
-            enabled = hasPermissions,
-            onSelect = { section = it }
-        )
+        if (!galleryOpen) {
+            SectionTabs(
+                selected = section,
+                enabled = hasPermissions,
+                onSelect = { section = it }
+            )
+        }
     }
 }
 

@@ -15,6 +15,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +57,7 @@ import com.lumicam.processing.color.ColorGradingEngine
 import com.lumicam.processing.color.ColorProfile
 import com.lumicam.processing.color.LutEntry
 import com.lumicam.processing.color.LutRepository
+import com.lumicam.processing.filters.BuiltInLuts
 import com.lumicam.processing.filters.CubeLut
 import com.lumicam.ui.components.SectionTitle
 import com.lumicam.ui.components.SegmentedControl
@@ -71,8 +74,14 @@ import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.max
 
 private const val EDITOR_MAX_DIMENSION = 2048
+
+/** The live preview is graded from a downscaled copy so sliders stay responsive. */
+private const val PREVIEW_MAX_DIMENSION = 1280
 
 @Composable
 fun ColorScreen(
@@ -86,8 +95,16 @@ fun ColorScreen(
     val scope = rememberCoroutineScope()
     val lutRepository = remember { LutRepository(context.applicationContext) }
 
-    var source by remember { mutableStateOf<Bitmap?>(null) }
-    var preview by remember { mutableStateOf<Bitmap?>(null) }
+    // One background thread serialises grading: no pile-up of concurrent passes
+    // while the user drags a slider.
+    val gradeExecutor = remember { Executors.newSingleThreadExecutor() }
+    // Every render bumps the token; stale results are dropped and recycled
+    // before they can touch the Compose preview.
+    val renderToken = remember { AtomicInteger(0) }
+
+    var source by remember { mutableStateOf<Bitmap?>(null) }        // full-res for saving
+    var working by remember { mutableStateOf<Bitmap?>(null) }       // downscaled for preview
+    var preview by remember { mutableStateOf<Bitmap?>(null) }       // graded preview
     var sourceName by remember { mutableStateOf("No image") }
     var grade by remember { mutableStateOf(ColorGradeSettings()) }
     var luts by remember { mutableStateOf<List<LutEntry>>(emptyList()) }
@@ -100,18 +117,42 @@ fun ColorScreen(
 
     fun loadBitmapFromUri(uri: Uri) {
         busy = true
+        renderToken.incrementAndGet() // invalidate any in-flight render
         scope.launch {
-            val bitmap = withContext(Dispatchers.IO) { decodeSampledFromUri(context, uri, EDITOR_MAX_DIMENSION) }
+            val decoded = withContext(Dispatchers.IO) {
+                decodeSampledFromUri(context, uri, EDITOR_MAX_DIMENSION)
+            }
             busy = false
-            if (bitmap != null) {
-                source?.recycle()
-                source = bitmap
-                preview = bitmap
+            if (decoded != null) {
+                source = decoded
+                working = withContext(Dispatchers.Default) { makeWorking(decoded) }
+                preview = working
                 sourceName = initialName
-                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.any { c -> c.isLetter() } }
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { name -> name.any { it.isLetter() } }
                     ?: "Image"
             } else {
                 Toast.makeText(context, "Could not decode image", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun renderPreview() {
+        val src = working ?: return
+        val snapshot = grade
+        val token = renderToken.incrementAndGet()
+        gradeExecutor.execute {
+            val graded = runCatching { ColorGradingEngine.apply(src, snapshot) }.getOrNull()
+                ?: return@execute
+            scope.launch(Dispatchers.Main) {
+                if (renderToken.get() != token) {
+                    // A newer render superseded this one. Never hand a stale
+                    // bitmap to Compose; recycle it before dropping it.
+                    if (graded !== src) graded.recycle()
+                    return@launch
+                }
+                // Do not recycle the previously displayed bitmap: Compose may
+                // still be drawing it. GC will reclaim it once unreferenced.
+                preview = graded
             }
         }
     }
@@ -135,6 +176,14 @@ fun ColorScreen(
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            // Stop the worker; in-flight work is dropped by the token guard.
+            renderToken.incrementAndGet()
+            gradeExecutor.shutdownNow()
+        }
+    }
+
     LaunchedEffect(Unit) {
         refreshLuts()
         if (initialUri != null) {
@@ -154,16 +203,11 @@ fun ColorScreen(
         }
     }
 
-    LaunchedEffect(grade) {
-        val src = source ?: return@LaunchedEffect
-        delay(220)
-        val graded = withContext(Dispatchers.Default) { ColorGradingEngine.apply(src, grade) }
-        if (graded !== src) {
-            preview?.takeIf { it !== src }?.recycle()
-            preview = graded
-        } else {
-            preview = src
-        }
+    // Debounced render: rapid slider moves only grade once the user pauses.
+    LaunchedEffect(grade, working) {
+        if (working == null) return@LaunchedEffect
+        delay(160)
+        renderPreview()
     }
 
     fun selectLut(entry: LutEntry) {
@@ -174,6 +218,13 @@ fun ColorScreen(
             } else {
                 Toast.makeText(context, "LUT could not be parsed", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    fun selectBuiltIn(name: String) {
+        val lut = BuiltInLuts.find(name)
+        if (lut != null) {
+            grade = grade.copy(lut = lut, lutName = lut.name)
         }
     }
 
@@ -338,6 +389,33 @@ fun ColorScreen(
             modifier = Modifier.padding(top = 4.dp)
         )
 
+        SectionTitle("CINEMATIC BUILT-IN LUTS")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            BuiltInLuts.all.forEach { lut ->
+                val selected = grade.lutName == lut.name
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (selected) Color(0xFF2A2000) else Color(0xFF1A1A1E))
+                        .border(1.dp, if (selected) LumicamColors.Amber else LumicamColors.Line, RoundedCornerShape(5.dp))
+                        .clickable { selectBuiltIn(lut.name) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = lut.name,
+                        color = if (selected) LumicamColors.Amber else Color.White,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+
         SectionTitle("LUT LIBRARY")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionButton("IMPORT .CUBE", LumicamColors.Amber, LumicamColors.AmberOn, Modifier.weight(1f)) {
@@ -431,13 +509,25 @@ fun ColorScreen(
                 .padding(horizontal = 10.dp, vertical = 8.dp)
         )
         Text(
-            text = "Editor processes images up to ${EDITOR_MAX_DIMENSION}px. Grade-to-camera applies to captured JPEGs, not recorded video.",
+            text = "Preview is graded from a ${PREVIEW_MAX_DIMENSION}px copy for speed; SAVE renders the full ${EDITOR_MAX_DIMENSION}px image. Grade-to-camera applies to captured JPEGs, not recorded video.",
             color = LumicamColors.TextDim,
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.padding(top = 6.dp)
         )
     }
+}
+
+/** Downscaled working copy used for the live preview. Never returns [src] itself. */
+private fun makeWorking(src: Bitmap): Bitmap {
+    val maxDim = max(src.width, src.height)
+    if (maxDim <= PREVIEW_MAX_DIMENSION) {
+        return src.copy(Bitmap.Config.ARGB_8888, false) ?: src
+    }
+    val scale = PREVIEW_MAX_DIMENSION / maxDim.toFloat()
+    val w = (src.width * scale).toInt().coerceAtLeast(1)
+    val h = (src.height * scale).toInt().coerceAtLeast(1)
+    return Bitmap.createScaledBitmap(src, w, h, true)
 }
 
 @Composable

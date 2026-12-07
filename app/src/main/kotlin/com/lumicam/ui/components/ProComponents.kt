@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lumicam.camera.engine.AfArea
 import com.lumicam.ui.theme.LumicamColors
 
 @Composable
@@ -289,6 +291,7 @@ fun AfOverlay(
     showAfPoints: Boolean,
     manualFocus: Boolean = false,
     previewAspect: Float = 0.75f,
+    afArea: AfArea = AfArea.TRACK,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.fillMaxSize()) {
@@ -346,54 +349,121 @@ fun AfOverlay(
             )
         }
 
-        // Sony-style compact multi-point AF array (visual reference: Sony AF photo).
-        // A small cluster of thin square frames grouped around the active focus
-        // region. Color reflects REAL Camera2 AF state (green=locked/focused,
-        // amber=scanning, red=not focused, white/gray=idle). The cluster follows
-        // tap-to-focus (active metering region). Android does not expose physical
-        // sensor AF point coordinates on this device, so this is a truthful
-        // software visualization of the active AF/metering area and focus state
-        // — not a claim of per-point physical sensor readout.
+        // Configurable AF area patterns. Color reflects REAL Camera2 AF state
+        // (green=locked/focused, amber=scanning, red=not focused, white=idle).
+        // WIDE/ZONE/SPOT show the active AF region; TRACK uses the real luma
+        // subject tracker to move the 5x3 array with the subject. Android on
+        // this device exposes one AF region, so this is a truthful software
+        // visualisation, not per-point physical sensor readout.
         if (showAfPoints && !manualFocus) {
-            val cols = 5
-            val rows = 3
-            val cell = 9.dp.toPx()
-            val gap = 5.dp.toPx()
-            val stroke = 1.1.dp.toPx()
-            val totalW = cols * cell + (cols - 1) * gap
-            val totalH = rows * cell + (rows - 1) * gap
-            val cx = left + focusX.coerceIn(0f, 1f) * rw
-            val cy = top + focusY.coerceIn(0f, 1f) * rh
-            // Keep the whole cluster inside the preview frame.
-            val originX = (cx - totalW / 2f).coerceIn(left + 4.dp.toPx(), left + rw - totalW - 4.dp.toPx())
-            val originY = (cy - totalH / 2f).coerceIn(top + 4.dp.toPx(), top + rh - totalH - 4.dp.toPx())
-
             val isActive = afColor != Color.White
-            val frameColor = if (isActive) afColor else Color.White.copy(alpha = 0.38f)
+            val frameColor = if (isActive) afColor else Color.White.copy(alpha = 0.40f)
             val fillAlpha = when {
                 afColor == LumicamColors.Green -> 0.10f
                 afColor == LumicamColors.Yellow -> 0.06f
                 afColor == LumicamColors.Red -> 0.06f
                 else -> 0f
             }
+            val anchorX = left + focusX.coerceIn(0f, 1f) * rw
+            val anchorY = top + focusY.coerceIn(0f, 1f) * rh
+            val stroke = 1.2.dp.toPx()
 
-            for (row in 0 until rows) {
-                for (col in 0 until cols) {
-                    val x = originX + col * (cell + gap)
-                    val y = originY + row * (cell + gap)
-                    if (fillAlpha > 0f) {
-                        drawRect(
-                            color = frameColor.copy(alpha = fillAlpha),
-                            topLeft = Offset(x, y),
-                            size = androidx.compose.ui.geometry.Size(cell, cell)
-                        )
-                    }
-                    drawRect(
-                        color = frameColor,
-                        topLeft = Offset(x, y),
-                        size = androidx.compose.ui.geometry.Size(cell, cell),
-                        style = Stroke(width = stroke)
+            when (afArea) {
+                AfArea.WIDE -> {
+                    val insetX = rw * 0.09f
+                    val insetY = rh * 0.09f
+                    drawRoundRect(
+                        color = frameColor.copy(alpha = if (isActive) 0.95f else 0.55f),
+                        topLeft = Offset(left + insetX, top + insetY),
+                        size = androidx.compose.ui.geometry.Size(
+                            rw - insetX * 2f,
+                            rh - insetY * 2f
+                        ),
+                        cornerRadius = CornerRadius(10.dp.toPx()),
+                        style = Stroke(width = 1.3.dp.toPx())
                     )
+                    drawBracketCorners(
+                        anchorX, anchorY, 11.dp.toPx(), frameColor, 1.5.dp.toPx()
+                    )
+                }
+
+                AfArea.ZONE -> {
+                    val cols = 3
+                    val rows = 3
+                    val cell = 22.dp.toPx()
+                    val gap = 5.dp.toPx()
+                    val totalW = cols * cell + (cols - 1) * gap
+                    val totalH = rows * cell + (rows - 1) * gap
+                    val originX = (anchorX - totalW / 2f)
+                        .coerceIn(left + 4.dp.toPx(), left + rw - totalW - 4.dp.toPx())
+                    val originY = (anchorY - totalH / 2f)
+                        .coerceIn(top + 4.dp.toPx(), top + rh - totalH - 4.dp.toPx())
+                    for (row in 0 until rows) {
+                        for (col in 0 until cols) {
+                            val x = originX + col * (cell + gap)
+                            val y = originY + row * (cell + gap)
+                            if (fillAlpha > 0f) {
+                                drawRect(
+                                    color = frameColor.copy(alpha = fillAlpha),
+                                    topLeft = Offset(x, y),
+                                    size = androidx.compose.ui.geometry.Size(cell, cell)
+                                )
+                            }
+                            drawRect(
+                                color = frameColor,
+                                topLeft = Offset(x, y),
+                                size = androidx.compose.ui.geometry.Size(cell, cell),
+                                style = Stroke(width = stroke)
+                            )
+                        }
+                    }
+                }
+
+                AfArea.SPOT -> {
+                    val half = 24.dp.toPx()
+                    drawBracketCorners(
+                        anchorX, anchorY, half, frameColor,
+                        (stroke * 1.4f).coerceAtLeast(1.6.dp.toPx())
+                    )
+                    drawCircle(
+                        color = frameColor,
+                        radius = 1.6.dp.toPx(),
+                        center = Offset(anchorX, anchorY)
+                    )
+                }
+
+                AfArea.TRACK -> {
+                    val cols = 5
+                    val rows = 3
+                    val cell = 9.dp.toPx()
+                    val gap = 5.dp.toPx()
+                    val totalW = cols * cell + (cols - 1) * gap
+                    val totalH = rows * cell + (rows - 1) * gap
+                    // Keep the whole cluster inside the preview frame.
+                    val originX = (anchorX - totalW / 2f)
+                        .coerceIn(left + 4.dp.toPx(), left + rw - totalW - 4.dp.toPx())
+                    val originY = (anchorY - totalH / 2f)
+                        .coerceIn(top + 4.dp.toPx(), top + rh - totalH - 4.dp.toPx())
+
+                    for (row in 0 until rows) {
+                        for (col in 0 until cols) {
+                            val x = originX + col * (cell + gap)
+                            val y = originY + row * (cell + gap)
+                            if (fillAlpha > 0f) {
+                                drawRect(
+                                    color = frameColor.copy(alpha = fillAlpha),
+                                    topLeft = Offset(x, y),
+                                    size = androidx.compose.ui.geometry.Size(cell, cell)
+                                )
+                            }
+                            drawRect(
+                                color = frameColor,
+                                topLeft = Offset(x, y),
+                                size = androidx.compose.ui.geometry.Size(cell, cell),
+                                style = Stroke(width = 1.1.dp.toPx())
+                            )
+                        }
+                    }
                 }
             }
         }
