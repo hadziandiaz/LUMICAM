@@ -49,6 +49,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.lumicam.camera.core.CameraManager
 import com.lumicam.camera.engine.AfArea
 import com.lumicam.camera.engine.AfMode
+import com.lumicam.camera.engine.AfPattern
 import com.lumicam.camera.engine.CameraTelemetry
 import com.lumicam.camera.engine.DeviceCapabilities
 import com.lumicam.camera.engine.ExposureFormat
@@ -330,6 +331,7 @@ fun CinemaScreen(onOpenGallery: () -> Unit = {}) {
                 showAfPoints = showAfPoints,
                 manualFocus = settings.afMode == AfMode.MF,
                 afArea = settings.afArea,
+                afPattern = settings.afPattern,
                 previewAspect = 0.5625f
             )
             val scores = peakingScores
@@ -372,7 +374,7 @@ fun CinemaScreen(onOpenGallery: () -> Unit = {}) {
                         }
                         Text(
                             text = "${settings.resolution.label} · ${settings.frameRate.fps} FPS · ∠${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}° · " +
-                                if (settings.manualExposure) "ISO ${settings.iso}" else "ISO AUTO",
+                                if (!settings.isoAuto) "ISO ${settings.iso}" else "ISO AUTO",
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
@@ -606,14 +608,14 @@ fun CinemaScreen(onOpenGallery: () -> Unit = {}) {
 
                 StripCell(
                     label = "SHUT",
-                    value = ExposureFormat.shutterLabel(settings.shutterNs),
+                    value = if (settings.shutterAuto) "AUTO" else ExposureFormat.shutterLabel(settings.shutterNs),
                     selected = selectedParam == CinemaParam.SHUTTER,
                     modifier = Modifier.weight(1f)
                 ) { selectedParam = toggled(selectedParam, CinemaParam.SHUTTER) }
 
                 StripCell(
                     label = "ISO",
-                    value = if (settings.manualExposure) settings.iso.toString() else "AUTO",
+                    value = if (!settings.isoAuto) settings.iso.toString() else "AUTO",
                     selected = selectedParam == CinemaParam.ISO,
                     modifier = Modifier.weight(1f)
                 ) { selectedParam = toggled(selectedParam, CinemaParam.ISO) }
@@ -883,28 +885,50 @@ private fun CinemaAdjustment(
                 )
             }
             CinemaParam.SHUTTER -> {
+                SegmentedControl(
+                    options = listOf("AUTO", "MANUAL"),
+                    selectedIndex = if (settings.shutterAuto) 0 else 1,
+                    onSelect = { onChange(settings.copy(shutterAuto = it == 0)) }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
                 val options = ExposureFormat.shutterPresetsNs
                 val index = options.indexOfFirst { it == settings.shutterNs }
                     .takeIf { it >= 0 } ?: options.indexOfLast { it <= settings.shutterNs }.coerceAtLeast(0)
                 SegmentedControl(
                     options = options.map { ExposureFormat.shutterLabel(it) },
                     selectedIndex = index,
-                    enabled = settings.manualExposure,
-                    onSelect = { onChange(settings.copy(shutterNs = options[it])) }
+                    enabled = !settings.shutterAuto,
+                    onSelect = { onChange(settings.copy(shutterAuto = false, shutterNs = options[it])) }
                 )
                 AdjustmentNote(
-                    "Angle ${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}° at ${settings.frameRate.fps} fps. " +
-                        if (settings.manualExposure) "Applies live." else "Enable MANUAL EXPOSURE in MENU."
+                    if (settings.shutterAuto) {
+                        "AUTO shutter follows the frame duration (1/${settings.frameRate.fps}s at ${settings.frameRate.fps} fps, ~180°). Pick MANUAL to lock a shutter speed."
+                    } else {
+                        "Angle ${ExposureFormat.shutterAngle(settings.shutterNs, settings.frameRate.fps)}° at ${settings.frameRate.fps} fps. Applies live."
+                    }
                 )
             }
             CinemaParam.ISO -> {
+                SegmentedControl(
+                    options = listOf("AUTO", "MANUAL"),
+                    selectedIndex = if (settings.isoAuto) 0 else 1,
+                    onSelect = { onChange(settings.copy(isoAuto = it == 0)) }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
                 ValueSlider(
                     label = "ISO",
-                    valueText = if (settings.manualExposure) settings.iso.toString() else "AUTO",
+                    valueText = if (!settings.isoAuto) settings.iso.toString() else "AUTO",
                     value = settings.iso.toFloat(),
                     valueRange = capabilities.isoRange.first.toFloat()..capabilities.isoRange.last.toFloat(),
-                    enabled = settings.manualExposure,
-                    onValueChange = { onChange(settings.copy(iso = it.toInt())) }
+                    enabled = !settings.isoAuto,
+                    onValueChange = { onChange(settings.copy(isoAuto = false, iso = it.toInt())) }
+                )
+                AdjustmentNote(
+                    if (settings.isoAuto) {
+                        "AUTO ISO is handled by AE (or the last metered value when shutter is locked). Pick MANUAL to lock ISO."
+                    } else {
+                        "ISO ${settings.iso} locked. Applies live."
+                    }
                 )
             }
             CinemaParam.WB -> {
@@ -943,6 +967,24 @@ private fun CinemaAdjustment(
                                 selected = settings.afArea == area
                             ) {
                                 onChange(settings.copy(afArea = area))
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TechLabel("AF POINTS", color = LumicamColors.TextDim)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AfPattern.values().forEach { pattern ->
+                            ToolToggleChip(
+                                label = pattern.label,
+                                selected = settings.afPattern == pattern
+                            ) {
+                                onChange(settings.copy(afPattern = pattern))
                             }
                         }
                     }
@@ -1067,9 +1109,17 @@ private fun CinemaExtrasContent(
     SectionTitle("EXPOSURE")
     ToggleRow(
         label = "MANUAL EXPOSURE",
-        description = "Lock ISO and shutter for recording",
+        description = "Lock both ISO and shutter (each can also be set AUTO/MANUAL in its strip panel)",
         checked = settings.manualExposure,
-        onCheckedChange = { onChange(settings.copy(manualExposure = it)) }
+        onCheckedChange = { enabled ->
+            onChange(
+                if (enabled) {
+                    settings.copy(isoAuto = false, shutterAuto = false)
+                } else {
+                    settings.copy(isoAuto = true, shutterAuto = true)
+                }
+            )
+        }
     )
     val evRange = capabilities.evIndexRange
     ValueSlider(

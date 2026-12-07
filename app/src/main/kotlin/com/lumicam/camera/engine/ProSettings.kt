@@ -31,9 +31,24 @@ enum class AfMode(val label: String) {
  */
 enum class AfArea(val label: String, val description: String) {
     WIDE("WIDE", "Full-frame AF area"),
-    ZONE("ZONE", "Centre 3x3 AF zone"),
+    ZONE("ZONE", "AF zone around the metering point"),
     SPOT("SPOT", "Small centre AF spot"),
     TRACK("TRACK", "AF array follows the detected subject")
+}
+
+/**
+ * Grid layout of the AF point markers drawn inside the active AF area.
+ * Freely selectable (1x1 … 5x3); the markers visualize the single real AF
+ * region this device exposes, so this chooses the cluster shape, not extra
+ * physical sensor points.
+ */
+enum class AfPattern(val label: String, val cols: Int, val rows: Int) {
+    P_1X1("1x1", 1, 1),
+    P_1X2("1x2", 1, 2),
+    P_2X2("2x2", 2, 2),
+    P_3X2("3x2", 3, 2),
+    P_3X3("3x3", 3, 3),
+    P_5X3("5x3", 5, 3)
 }
 
 /** Baked video tone mapping profile. */
@@ -84,6 +99,7 @@ data class PhotoCaptureSettings(
     val whiteBalance: WhiteBalanceMode = WhiteBalanceMode.AUTO,
     val afMode: AfMode = AfMode.AF_C,
     val afArea: AfArea = AfArea.TRACK,
+    val afPattern: AfPattern = AfPattern.P_3X3,
     val focusDiopters: Float = 0f,
     val flash: FlashSetting = FlashSetting.OFF,
     val aspect: CaptureAspect = CaptureAspect.RATIO_4_3,
@@ -105,18 +121,25 @@ data class ProVideoSettings(
     val frameRate: VideoFrameRate = VideoFrameRate.FPS_30,
     val bitrate: Int = 20_000_000,
     val audioEnabled: Boolean = true,
-    val manualExposure: Boolean = false,
+    /** ISO handled by AE (true) or locked to [iso] (false). */
+    val isoAuto: Boolean = true,
+    /** Shutter handled automatically (true, follows the frame duration) or locked to [shutterNs] (false). */
+    val shutterAuto: Boolean = true,
     val iso: Int = 100,
     val shutterNs: Long = 16_666_667L,
     val evSteps: Int = 0,
     val whiteBalance: WhiteBalanceMode = WhiteBalanceMode.AUTO,
     val afMode: AfMode = AfMode.AF_C,
     val afArea: AfArea = AfArea.TRACK,
+    val afPattern: AfPattern = AfPattern.P_3X3,
     val focusDiopters: Float = 0f,
     val stabilization: StabilizationMode = StabilizationMode.OFF,
     val videoProfile: VideoProfile = VideoProfile.NORMAL,
     val horizonLock: Boolean = false
-)
+) {
+    /** True when AE is off because ISO and/or shutter is locked by the user. */
+    val manualExposure: Boolean get() = !isoAuto || !shutterAuto
+}
 
 /** Snapshot of the current camera's real capabilities. */
 data class DeviceCapabilities(

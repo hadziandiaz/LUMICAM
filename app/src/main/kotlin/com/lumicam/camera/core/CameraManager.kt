@@ -218,6 +218,14 @@ class CameraManager(private val context: Context) {
     @Volatile private var lastImageRotationDeg: Int? = null
     private var sensorOrientationDeg = 0
 
+    // Physical AF metering refresh while tracking: keeps the real AF region
+    // on the tracked subject instead of falling back to centre when the tap
+    // metering action auto-cancels.
+    private var lastAfRefreshAt = 0L
+    private var lastAfRefreshX = 0.5f
+    private var lastAfRefreshY = 0.5f
+    @Volatile private var lastAfFocused = false
+
     // Capture jobs
     private var captureJob: Job? = null
     private var focusPullJob: Job? = null
@@ -651,6 +659,7 @@ class CameraManager(private val context: Context) {
                         focusDistanceDiopters = focusDistance,
                         zoomRatio = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
                     )
+                    lastAfFocused = telemetry.afLocked
                     mainExecutor.execute { onTelemetry?.invoke(telemetry) }
                 }
             } catch (exc: Exception) {
@@ -710,6 +719,7 @@ class CameraManager(private val context: Context) {
                         isFrontCameraActive()
                     )
                     mainExecutor.execute { onAfTrack?.invoke(mapped[0], mapped[1]) }
+                    maybeRefreshAfMetering(mapped[0], mapped[1], now)
                 }
             } catch (exc: Exception) {
                 Log.w(TAG, "Subject tracking frame failed", exc)
@@ -966,13 +976,29 @@ class CameraManager(private val context: Context) {
             builder.clearCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME)
         } else if (manual) {
             val iso = if (isVideo) {
-                videoSettings.iso
+                if (videoSettings.isoAuto) {
+                    // AUTO ISO with a locked shutter: keep the last AE-metered
+                    // sensitivity, like photo S mode.
+                    lastMeteredIso ?: videoSettings.iso
+                } else {
+                    videoSettings.iso
+                }
             } else if (photoSettings.mode == PhotoMode.S) {
                 lastMeteredIso ?: photoSettings.iso
             } else {
                 photoSettings.iso
             }
-            val shutter = if (isVideo) videoSettings.shutterNs else photoSettings.shutterNs
+            val shutter = if (isVideo) {
+                if (videoSettings.shutterAuto) {
+                    // AUTO shutter with a locked ISO: one frame duration
+                    // (1/fps), Camera2 cannot AE-meter with AE off.
+                    (1_000_000_000L / videoSettings.frameRate.fps.coerceAtLeast(1)).coerceAtLeast(1L)
+                } else {
+                    videoSettings.shutterNs
+                }
+            } else {
+                photoSettings.shutterNs
+            }
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.setCaptureRequestOption(
                 CaptureRequest.FLASH_MODE,
@@ -1077,10 +1103,11 @@ class CameraManager(private val context: Context) {
     private fun applyVideoToneProfile(builder: CaptureRequestOptions.Builder) {
         val profile = videoSettings.videoProfile
         if (profile == VideoProfile.NORMAL || !capabilities.supportsContrastCurveTonemap) {
-            builder.setCaptureRequestOption(
-                CaptureRequest.TONEMAP_MODE,
-                CaptureRequest.TONEMAP_MODE_FAST
-            )
+            // NORMAL must keep the device's own default tone mapping. Forcing
+            // TONEMAP_MODE_FAST here darkened and flattened the image versus
+            // the stock camera, so clear any previously set curve instead.
+            builder.clearCaptureRequestOption(CaptureRequest.TONEMAP_MODE)
+            builder.clearCaptureRequestOption(CaptureRequest.TONEMAP_CURVE)
             return
         }
         builder.setCaptureRequestOption(
@@ -1147,29 +1174,84 @@ class CameraManager(private val context: Context) {
     // Focus and zoom
     // ---------------------------------------------------------------------
 
-    fun focusAt(x: Float, y: Float, previewX: Float = x, previewY: Float = y) {
+    private fun applyFocusMetering(viewX: Float, viewY: Float, flags: Int, autoCancelSeconds: Long) {
         val previewView = lastPreviewView ?: return
         val width = previewView.width
         val height = previewView.height
         if (width <= 0 || height <= 0) return
         val factory = SurfaceOrientedMeteringPointFactory(width.toFloat(), height.toFloat())
         val point = factory.createPoint(
-            x.coerceIn(0f, 1f) * width,
-            y.coerceIn(0f, 1f) * height
+            viewX.coerceIn(0f, 1f) * width,
+            viewY.coerceIn(0f, 1f) * height
         )
-        val action = FocusMeteringAction.Builder(
-            point,
-            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-        )
-            .setAutoCancelDuration(5, java.util.concurrent.TimeUnit.SECONDS)
+        val action = FocusMeteringAction.Builder(point, flags)
+            .setAutoCancelDuration(autoCancelSeconds, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         try {
             camera?.cameraControl?.startFocusAndMetering(action)
         } catch (exc: Exception) {
             Log.w(TAG, "Tap-to-focus failed", exc)
         }
+    }
+
+    /**
+     * While TRACK moves the overlay, periodically re-aim the real AF metering
+     * region at the tracked subject (AF only, no AE re-metering flicker).
+     * Only fires while AF is actually focused and the subject has moved, so
+     * it cannot pump the lens in a static scene.
+     */
+    private fun maybeRefreshAfMetering(displayX: Float, displayY: Float, now: Long) {
+        if (!lastAfFocused) return
+        if (now - lastAfRefreshAt < 2500L) return
+        val moved = kotlin.math.abs(displayX - lastAfRefreshX) +
+            kotlin.math.abs(displayY - lastAfRefreshY)
+        if (moved < 0.03f) return
+        lastAfRefreshAt = now
+        lastAfRefreshX = displayX
+        lastAfRefreshY = displayY
+        val view = previewRectToView(displayX, displayY) ?: return
+        mainExecutor.execute {
+            applyFocusMetering(view[0], view[1], FocusMeteringAction.FLAG_AF, 10)
+            focusX = displayX.coerceIn(0f, 1f)
+            focusY = displayY.coerceIn(0f, 1f)
+        }
+    }
+
+    /** Map preview-rect-normalised coordinates to full-view-normalised ones. */
+    private fun previewRectToView(nx: Float, ny: Float): FloatArray? {
+        val pv = lastPreviewView ?: return null
+        val w = pv.width.toFloat()
+        val h = pv.height.toFloat()
+        if (w <= 0f || h <= 0f) return null
+        val aspect = if (activeUseCase == ActiveUseCase.VIDEO ||
+            photoSettings.aspect == CaptureAspect.RATIO_16_9
+        ) {
+            0.5625f
+        } else {
+            0.75f
+        }
+        val rw = min(w, h * aspect)
+        val rh = rw / aspect
+        val left = (w - rw) / 2f
+        val top = (h - rh) / 2f
+        return floatArrayOf(
+            ((left + nx.coerceIn(0f, 1f) * rw) / w).coerceIn(0f, 1f),
+            ((top + ny.coerceIn(0f, 1f) * rh) / h).coerceIn(0f, 1f)
+        )
+    }
+
+    fun focusAt(x: Float, y: Float, previewX: Float = x, previewY: Float = y) {
+        if (lastPreviewView == null) return
+        applyFocusMetering(
+            x, y,
+            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+            10
+        )
         focusX = x.coerceIn(0f, 1f)
         focusY = y.coerceIn(0f, 1f)
+        lastAfRefreshAt = SystemClock.elapsedRealtime()
+        lastAfRefreshX = previewX.coerceIn(0f, 1f)
+        lastAfRefreshY = previewY.coerceIn(0f, 1f)
         if (activeUseCase == ActiveUseCase.PHOTO && photoSettings.afMode == AfMode.MF) {
             photoSettings = photoSettings.copy(afMode = AfMode.AF_S)
             applyLiveControls()

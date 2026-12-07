@@ -56,6 +56,7 @@ import coil.compose.AsyncImage
 import com.lumicam.camera.core.CameraManager
 import com.lumicam.camera.engine.AfArea
 import com.lumicam.camera.engine.AfMode
+import com.lumicam.camera.engine.AfPattern
 import com.lumicam.camera.engine.CameraTelemetry
 import com.lumicam.camera.engine.CaptureAspect
 import com.lumicam.camera.engine.DeviceCapabilities
@@ -334,6 +335,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 showAfPoints = showAfPoints,
                 manualFocus = settings.afMode == AfMode.MF,
                 afArea = settings.afArea,
+                afPattern = settings.afPattern,
                 previewAspect = if (settings.aspect == CaptureAspect.RATIO_16_9) 0.5625f else 0.75f
             )
             val scores = peakingScores
@@ -932,6 +934,24 @@ private fun PhotoAdjustment(
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TechLabel("AF POINTS", color = LumicamColors.TextDim)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AfPattern.values().forEach { pattern ->
+                            ToolToggleChip(
+                                label = pattern.label,
+                                selected = settings.afPattern == pattern
+                            ) {
+                                onChange(settings.copy(afPattern = pattern))
+                            }
+                        }
+                    }
                 }
                 if (settings.afMode == AfMode.MF) {
                     ValueSlider(
@@ -956,7 +976,7 @@ private fun PhotoAdjustment(
                             AfArea.WIDE ->
                                 "Full-frame AF area centred on the metering point."
                             AfArea.ZONE ->
-                                "3x3 AF zone around the metering point."
+                                "AF zone around the metering point, using the AF POINTS pattern above."
                             AfArea.SPOT ->
                                 "Single precise AF spot at the metering point."
                         },

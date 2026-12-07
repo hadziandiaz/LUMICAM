@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumicam.camera.engine.AfArea
+import com.lumicam.camera.engine.AfPattern
 import com.lumicam.ui.theme.LumicamColors
 
 @Composable
@@ -292,6 +293,7 @@ fun AfOverlay(
     manualFocus: Boolean = false,
     previewAspect: Float = 0.75f,
     afArea: AfArea = AfArea.TRACK,
+    afPattern: AfPattern = AfPattern.P_3X3,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.fillMaxSize()) {
@@ -349,12 +351,13 @@ fun AfOverlay(
             )
         }
 
-        // Configurable AF area patterns. Color reflects REAL Camera2 AF state
-        // (green=locked/focused, amber=scanning, red=not focused, white=idle).
-        // WIDE/ZONE/SPOT show the active AF region; TRACK uses the real luma
-        // subject tracker to move the 5x3 array with the subject. Android on
-        // this device exposes one AF region, so this is a truthful software
-        // visualisation, not per-point physical sensor readout.
+        // Configurable AF area + point pattern. Color reflects REAL Camera2 AF
+        // state (green=locked/focused, amber=scanning, red=not focused,
+        // white=idle). WIDE/ZONE/SPOT show the active AF region; TRACK uses
+        // the real luma subject tracker to move the array with the subject.
+        // The 1x1…5x3 pattern is user-selectable. Android on this device
+        // exposes one AF region, so this is a truthful software visualisation,
+        // not per-point physical sensor readout.
         if (showAfPoints && !manualFocus) {
             val isActive = afColor != Color.White
             val frameColor = if (isActive) afColor else Color.White.copy(alpha = 0.40f)
@@ -367,6 +370,36 @@ fun AfOverlay(
             val anchorX = left + focusX.coerceIn(0f, 1f) * rw
             val anchorY = top + focusY.coerceIn(0f, 1f) * rh
             val stroke = 1.2.dp.toPx()
+            val cols = afPattern.cols
+            val rows = afPattern.rows
+
+            fun drawAfGrid(cellPx: Float, gapXPx: Float, gapYPx: Float) {
+                val totalW = cols * cellPx + (cols - 1).coerceAtLeast(0) * gapXPx
+                val totalH = rows * cellPx + (rows - 1).coerceAtLeast(0) * gapYPx
+                val maxOriginX = (left + rw - totalW - 4.dp.toPx()).coerceAtLeast(left + 4.dp.toPx())
+                val maxOriginY = (top + rh - totalH - 4.dp.toPx()).coerceAtLeast(top + 4.dp.toPx())
+                val originX = (anchorX - totalW / 2f).coerceIn(left + 4.dp.toPx(), maxOriginX)
+                val originY = (anchorY - totalH / 2f).coerceIn(top + 4.dp.toPx(), maxOriginY)
+                for (row in 0 until rows) {
+                    for (col in 0 until cols) {
+                        val x = originX + col * (cellPx + gapXPx)
+                        val y = originY + row * (cellPx + gapYPx)
+                        if (fillAlpha > 0f) {
+                            drawRect(
+                                color = frameColor.copy(alpha = fillAlpha),
+                                topLeft = Offset(x, y),
+                                size = androidx.compose.ui.geometry.Size(cellPx, cellPx)
+                            )
+                        }
+                        drawRect(
+                            color = frameColor,
+                            topLeft = Offset(x, y),
+                            size = androidx.compose.ui.geometry.Size(cellPx, cellPx),
+                            style = Stroke(width = stroke)
+                        )
+                    }
+                }
+            }
 
             when (afArea) {
                 AfArea.WIDE -> {
@@ -382,41 +415,27 @@ fun AfOverlay(
                         cornerRadius = CornerRadius(10.dp.toPx()),
                         style = Stroke(width = 1.3.dp.toPx())
                     )
-                    drawBracketCorners(
-                        anchorX, anchorY, 11.dp.toPx(), frameColor, 1.5.dp.toPx()
-                    )
+                    // Pattern points spread across the wide frame.
+                    val cell = 10.dp.toPx()
+                    val gapX = if (cols > 1) {
+                        ((rw * 0.78f) - cols * cell) / (cols - 1).coerceAtLeast(1)
+                    } else {
+                        5.dp.toPx()
+                    }
+                    val gapY = if (rows > 1) {
+                        ((rh * 0.62f) - rows * cell) / (rows - 1).coerceAtLeast(1)
+                    } else {
+                        5.dp.toPx()
+                    }
+                    drawAfGrid(cell, gapX.coerceAtLeast(4.dp.toPx()), gapY.coerceAtLeast(4.dp.toPx()))
                 }
 
                 AfArea.ZONE -> {
-                    val cols = 3
-                    val rows = 3
-                    val cell = 22.dp.toPx()
-                    val gap = 5.dp.toPx()
-                    val totalW = cols * cell + (cols - 1) * gap
-                    val totalH = rows * cell + (rows - 1) * gap
-                    val originX = (anchorX - totalW / 2f)
-                        .coerceIn(left + 4.dp.toPx(), left + rw - totalW - 4.dp.toPx())
-                    val originY = (anchorY - totalH / 2f)
-                        .coerceIn(top + 4.dp.toPx(), top + rh - totalH - 4.dp.toPx())
-                    for (row in 0 until rows) {
-                        for (col in 0 until cols) {
-                            val x = originX + col * (cell + gap)
-                            val y = originY + row * (cell + gap)
-                            if (fillAlpha > 0f) {
-                                drawRect(
-                                    color = frameColor.copy(alpha = fillAlpha),
-                                    topLeft = Offset(x, y),
-                                    size = androidx.compose.ui.geometry.Size(cell, cell)
-                                )
-                            }
-                            drawRect(
-                                color = frameColor,
-                                topLeft = Offset(x, y),
-                                size = androidx.compose.ui.geometry.Size(cell, cell),
-                                style = Stroke(width = stroke)
-                            )
-                        }
-                    }
+                    val gap = 6.dp.toPx()
+                    val targetW = 128.dp.toPx()
+                    val cell = ((targetW - (cols - 1).coerceAtLeast(0) * gap) / cols)
+                        .coerceIn(9.dp.toPx(), 20.dp.toPx())
+                    drawAfGrid(cell, gap, gap)
                 }
 
                 AfArea.SPOT -> {
@@ -433,37 +452,14 @@ fun AfOverlay(
                 }
 
                 AfArea.TRACK -> {
-                    val cols = 5
-                    val rows = 3
-                    val cell = 9.dp.toPx()
-                    val gap = 5.dp.toPx()
-                    val totalW = cols * cell + (cols - 1) * gap
-                    val totalH = rows * cell + (rows - 1) * gap
-                    // Keep the whole cluster inside the preview frame.
-                    val originX = (anchorX - totalW / 2f)
-                        .coerceIn(left + 4.dp.toPx(), left + rw - totalW - 4.dp.toPx())
-                    val originY = (anchorY - totalH / 2f)
-                        .coerceIn(top + 4.dp.toPx(), top + rh - totalH - 4.dp.toPx())
-
-                    for (row in 0 until rows) {
-                        for (col in 0 until cols) {
-                            val x = originX + col * (cell + gap)
-                            val y = originY + row * (cell + gap)
-                            if (fillAlpha > 0f) {
-                                drawRect(
-                                    color = frameColor.copy(alpha = fillAlpha),
-                                    topLeft = Offset(x, y),
-                                    size = androidx.compose.ui.geometry.Size(cell, cell)
-                                )
-                            }
-                            drawRect(
-                                color = frameColor,
-                                topLeft = Offset(x, y),
-                                size = androidx.compose.ui.geometry.Size(cell, cell),
-                                style = Stroke(width = 1.1.dp.toPx())
-                            )
-                        }
+                    // Compact cluster in the user-selected pattern, following
+                    // the tracked subject anchor.
+                    val cell = when {
+                        cols >= 5 -> 9.dp.toPx()
+                        cols == 1 && rows == 1 -> 13.dp.toPx()
+                        else -> 12.dp.toPx()
                     }
+                    drawAfGrid(cell, 5.dp.toPx(), 5.dp.toPx())
                 }
             }
         }
