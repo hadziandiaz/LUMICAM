@@ -213,7 +213,8 @@ class Camera2RawCaptureManager(private val context: Context) {
                 val creator = DngCreator(characteristics, result)
                 creator.setOrientation(exifOrientation(config.orientationDegrees))
                 creator.setDescription("LUMICAM RAW")
-                creator.setDateTime(System.currentTimeMillis())
+                // No setDateTime on DngCreator (API 34): the DNG DateTimeOriginal
+                // tag is written from the capture result's sensor timestamp.
                 FileOutputStream(rawFile).use { out ->
                     creator.writeImage(out, image)
                 }
