@@ -137,6 +137,30 @@ Root-cause analysis: `docs/BUG_ROOT_CAUSES.md`, design: `docs/NEW_UI_DESIGN.md`.
 - PHOTO strip shows all five cells in every mode; AUTO/P values read `AUTO`
   and lock inside the adjustment bar.
 
+### Sony-style multi-point AF array (commit `ae5d000`, CI `47770905500`)
+
+The single tap bracket was replaced by a compact 5×3 array of thin 9dp square
+frames (5dp gaps), centered on the active focus region and following
+tap-to-focus. Color comes strictly from real Camera2 telemetry
+(`CONTROL_AF_STATE`): subtle white when idle, amber while scanning/searching,
+green when `FOCUSED_LOCKED`/`PASSIVE_FOCUSED`, red on `NOT_FOCUSED_LOCKED`.
+Hidden in MF (focus peaking takes over). Toggle with AF PTS (default on).
+
+Measured on the POCO M3 Pro 5G (1080×2400 screenshot, 182×104 px cluster):
+
+- PHOTO, tap at (540, 900): array bbox `(449,847)-(630,952)`, 4521 green
+  pixels — i.e. exactly centered on the tap and green because AF actually
+  locked.
+- VIDEO, tap at (540, 1100) on a low-contrast dim area: array bbox
+  `(449,1048)-(630,1151)`, 3700 red pixels — the array reports the real
+  `NOT_FOCUSED_LOCKED` result rather than faking success.
+- Idle state draws the same cluster in translucent white (AF PTS on).
+
+Honest limitation: Android on this device does not expose per-point physical
+sensor AF coordinates, so each square is not a distinct sensor PDAF point.
+The array is a truthful visualization of the active AF/metering region plus
+the real focus state — no random animation and no invented lock.
+
 ### Remaining limitations
 - Processed/re-encoded JPEGs do not carry the original EXIF block yet
   (orientation is baked into pixels; other tags are dropped).
