@@ -212,6 +212,34 @@ Honestly limited:
 - AF multi-point patterns visualize the single real AF/metering region this
   device exposes (`maxRegions [1 1 1]`); they are not per-point sensor readout.
 
+### AF patterns, firmer AF lock, usable video exposure (commit `60b536c`, CI `47782912268`)
+
+APK SHA-256 `70FAE3F5434F8925A450CAB8D05710092A489C5F0D3DEF8E9B6131E51086D5AC`,
+installed and re-verified on the same device; no `FATAL EXCEPTION` in logcat.
+
+- **AF point patterns are selectable:** new AF POINTS chips `1x1 / 1x2 / 2x2 /
+  3x2 / 3x3 / 5x3` in the FOCUS panel (PHOTO and VIDEO), applied to WIDE,
+  ZONE and TRACK overlays (SPOT stays a single bracket). Pixel proof at the
+  same tap point (540, 1100): default 3x3 cluster bbox 131x131 px, 1x1 single
+  square bbox 40x40 px, both centered on the tap.
+- **Firmer AF lock:** tap metering auto-cancel raised 5 s → 10 s, and in
+  TRACK mode the real AF metering region is re-aimed at the tracked subject
+  every ≥2.5 s when AF is focused and the subject actually moved (AF flag
+  only, no AE pumping). Previously the physical region fell back to centre
+  after auto-cancel while only the overlay followed.
+- **Video exposure per parameter:** ISO and SHUTTER panels now have their own
+  AUTO/MANUAL segments and apply immediately (no hidden MENU toggle). AUTO
+  shutter = frame duration (1/fps, ~180°); AUTO ISO with locked shutter uses
+  the last AE-metered sensitivity. Strip cells show `AUTO` or the locked
+  value. Verified on device: ISO locked 4081 via slider, shutter locked to
+  1/200 – top bar read `∠54° · ISO 4081`.
+- **Video no longer forced dark:** NORMAL profile no longer forces
+  `TONEMAP_MODE_FAST`; it clears the tone map so the device default applies.
+
+Honest limits: in a very dark room AF-C still hunts somewhat (physics, low
+contrast), and subject-follow over distance still needs a moving person in
+front of the lens to confirm beyond the metering refresh wiring.
+
 ### Remaining limitations
 - Processed/re-encoded JPEGs do not carry the original EXIF block yet
   (orientation is baked into pixels; other tags are dropped).
