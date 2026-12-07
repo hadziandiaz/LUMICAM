@@ -161,6 +161,57 @@ sensor AF coordinates, so each square is not a distinct sensor PDAF point.
 The array is a truthful visualization of the active AF/metering region plus
 the real focus state — no random animation and no invented lock.
 
+### Pro overhaul (commit `324569f` + fix `d90946b`, CI `47778973405`)
+
+Permissions: none leaked. APK SHA-256
+`9D41EC14D871E41C1288E7B94CDDD0F27FDD5D1005ECD53D12DEA0E6568A387A`, installed
+after uninstall (per-run debug keystore), launched on POCO M3 Pro 5G
+(`u4zdv4d6u8xgi7e6`, Android 13). No `FATAL EXCEPTION` in logcat for the whole
+session; process pid stayed stable across every check below.
+
+Verified on device:
+- **Navigation:** bottom bar has only PHOTO / VIDEO tabs. GALLERY is gone from
+  the bar and opens only from the bottom-left thumbnail (`▦` + `GALLERY`
+  label) in both PHOTO and VIDEO; gallery shows 32 items incl. a `DNG` badge,
+  back returns to camera.
+- **Lens/MENU:** the ⇄ switch is labelled `LENS`; `≡ MENU` is a separate
+  button opening capture settings. No control is mislabelled MENU.
+- **AF areas:** FOCUS panel shows `AF AREA` chips WIDE / ZONE / SPOT / TRACK
+  (default TRACK, AF-C default). Overlay pattern follows the selected area;
+  colors still come from real `CONTROL_AF_STATE` (white idle / amber scanning
+  / green focused / red not-focused, hidden in MF).
+- **RAW:** enabling RAW shows the `RAW` badge; capture produced
+  `IMG_RAW_20261207_152441_076.dng` (24,030,492 bytes) in Pictures/LUMICAM
+  with valid little-endian TIFF magic (`49 49 2A 00`). The rewritten pipeline
+  converges AE/AF on a repeating preview, applies user ISO/shutter/WB/AF and
+  the computed JPEG/DNG orientation.
+- **LOG/FLAT video:** VIDEO PROFILE chips NORMAL / FLAT / LUMICAM LOG with an
+  honest description ("not certified S-Log"). Selecting LOG and recording
+  produced `VID_20261207_152607_831.mp4` (15.3 MB, ~7 s timer). Preview pixel
+  stats in a dark scene (crop 200–880 × 500–1700): LOG p5 luminance 16 /
+  mean 20.9 vs NORMAL p5 2 / mean 7.8 — the contrast-curve tonemap really
+  lifts shadows in the shared capture request, it is not a preview filter.
+- **Horizon/stabilization:** preview rotation is now applied only when
+  HORIZON LOCK is explicitly enabled (default off), so normal stabilization
+  no longer rotates frames.
+- **Built-in LUTs:** 18 procedural cinematic LUTs (LUMICAM LOG RESTORE, CINE
+  TEAL & ORANGE, KODAK 2383, FUJI 3510, BLEACH BYPASS, WARM CINEMA, …) appear
+  in the camera LOOK tray and in the editor; applying FUJI 3510 in-camera and
+  KODAK 2383 in the editor both worked with no crash.
+- **Editor:** downscaled 1280px preview + serialized debounced grading. On
+  device the EXPOSURE slider moved 0.0 → 1.0 EV responsively, LUT selection
+  applied instantly, and SAVE renders the full 2048px image. No stale-bitmap
+  recycling of the displayed preview.
+
+Honestly limited:
+- **Subject-follow tracking** (`SubjectTracker`, SAD block matching on real
+  analysis luma) is active in TRACK mode, but physical follow-over-distance
+  could not be proven remotely (no moving subject can be staged over ADB;
+  tap-to-meter AE changes pollute screenshot diffs). It needs a person
+  holding the phone walking past the lens to confirm visually.
+- AF multi-point patterns visualize the single real AF/metering region this
+  device exposes (`maxRegions [1 1 1]`); they are not per-point sensor readout.
+
 ### Remaining limitations
 - Processed/re-encoded JPEGs do not carry the original EXIF block yet
   (orientation is baked into pixels; other tags are dropped).
