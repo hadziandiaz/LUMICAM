@@ -41,6 +41,8 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.UseCase
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -314,14 +316,22 @@ class CameraManager(private val context: Context) {
         applySoftEis()
 
         val analysis = buildAnalysisUseCase()
+        val vp = photoSettings.aspect.viewPortRatio
+        val viewPort = ViewPort.Builder(
+            android.util.Rational(vp.first, vp.second),
+            rotation
+        ).build()
         try {
             cameraProvider?.unbindAll()
-            val useCases = mutableListOf<UseCase>(preview, capture)
-            analysis?.let { useCases.add(it) }
+            val groupBuilder = UseCaseGroup.Builder()
+                .setViewPort(viewPort)
+                .addUseCase(preview)
+                .addUseCase(capture)
+            analysis?.let { groupBuilder.addUseCase(it) }
             camera = cameraProvider?.bindToLifecycle(
                 lifecycleOwner,
                 cameraSelector,
-                *useCases.toTypedArray()
+                groupBuilder.build()
             )
             analysisAvailable = analysis != null
             capabilities = detectCapabilities()
@@ -335,11 +345,15 @@ class CameraManager(private val context: Context) {
                 analysisAvailable = false
                 try {
                     cameraProvider?.unbindAll()
+                    val retryGroup = UseCaseGroup.Builder()
+                        .setViewPort(viewPort)
+                        .addUseCase(preview)
+                        .addUseCase(capture)
+                        .build()
                     camera = cameraProvider?.bindToLifecycle(
                         lifecycleOwner,
                         cameraSelector,
-                        preview,
-                        capture
+                        retryGroup
                     )
                     capabilities = detectCapabilities()
                     applyLiveControls()
@@ -408,16 +422,23 @@ class CameraManager(private val context: Context) {
         applySoftEis()
 
         val analysis = if (useAnalysis) buildAnalysisUseCase() else null
+        val viewPort = ViewPort.Builder(
+            android.util.Rational(9, 16),
+            rotation
+        ).build()
         try {
             cameraProvider?.unbindAll()
             imageCapture = null
             videoCapture = video
-            val useCases = mutableListOf<UseCase>(preview, video)
-            analysis?.let { useCases.add(it) }
+            val groupBuilder = UseCaseGroup.Builder()
+                .setViewPort(viewPort)
+                .addUseCase(preview)
+                .addUseCase(video)
+            analysis?.let { groupBuilder.addUseCase(it) }
             camera = cameraProvider?.bindToLifecycle(
                 lifecycleOwner,
                 cameraSelector,
-                *useCases.toTypedArray()
+                groupBuilder.build()
             )
             analysisAvailable = analysis != null
             capabilities = detectCapabilities()
@@ -953,28 +974,15 @@ class CameraManager(private val context: Context) {
         }
 
         val flashSetting = if (isVideo) FlashSetting.OFF else photoSettings.flash
-        val flashActive = !isVideo && capabilities.hasFlash &&
+        // Flash ON/AUTO needs CameraX AE precapture/torch metering. Per project
+        // rule: flash is owned by CameraX ImageCapture.flashMode / enableTorch().
+        // Do NOT write CONTROL_AE_MODE_*FLASH or FLASH_MODE via Camera2 interop
+        // (it overrides CameraX and breaks flash/torch). We only avoid forcing
+        // AE_MODE_OFF while flash ON/AUTO is active so CameraX can meter.
+        val flashNeedsAe = !isVideo && capabilities.hasFlash &&
             (flashSetting == FlashSetting.ON || flashSetting == FlashSetting.AUTO)
-        if (flashActive) {
-            // Flash needs a live AE metering sequence to discharge. Using
-            // AE_MODE_OFF (manual exposure) blocks CameraX precapture, so the
-            // flash AE modes take over metering for this capture (documented
-            // trade-off: manual ISO/shutter are not locked while flash fires).
-            builder.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_MODE,
-                if (flashSetting == FlashSetting.AUTO) {
-                    CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
-                } else {
-                    CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
-                }
-            )
-            builder.setCaptureRequestOption(
-                CaptureRequest.FLASH_MODE,
-                CaptureRequest.FLASH_MODE_SINGLE
-            )
-            builder.clearCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY)
-            builder.clearCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME)
-        } else if (manual) {
+        val manualEffective = manual && !flashNeedsAe
+        if (manualEffective) {
             val iso = if (isVideo) {
                 if (videoSettings.isoAuto) {
                     // AUTO ISO with a locked shutter: keep the last AE-metered
@@ -1001,10 +1009,6 @@ class CameraManager(private val context: Context) {
             }
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.setCaptureRequestOption(
-                CaptureRequest.FLASH_MODE,
-                CaptureRequest.FLASH_MODE_OFF
-            )
-            builder.setCaptureRequestOption(
                 CaptureRequest.SENSOR_SENSITIVITY,
                 iso.coerceIn(capabilities.isoRange.first, capabilities.isoRange.last)
             )
@@ -1014,10 +1018,6 @@ class CameraManager(private val context: Context) {
             )
         } else {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-            builder.setCaptureRequestOption(
-                CaptureRequest.FLASH_MODE,
-                CaptureRequest.FLASH_MODE_OFF
-            )
             builder.clearCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY)
             builder.clearCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME)
         }
@@ -1223,12 +1223,10 @@ class CameraManager(private val context: Context) {
         val w = pv.width.toFloat()
         val h = pv.height.toFloat()
         if (w <= 0f || h <= 0f) return null
-        val aspect = if (activeUseCase == ActiveUseCase.VIDEO ||
-            photoSettings.aspect == CaptureAspect.RATIO_16_9
-        ) {
+        val aspect = if (activeUseCase == ActiveUseCase.VIDEO) {
             0.5625f
         } else {
-            0.75f
+            photoSettings.aspect.viewAspect
         }
         val rw = min(w, h * aspect)
         val rh = rw / aspect

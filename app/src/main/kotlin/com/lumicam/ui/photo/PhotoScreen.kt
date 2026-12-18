@@ -313,7 +313,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                     detectTapGestures { offset ->
                         val viewNx = offset.x / size.width.coerceAtLeast(1)
                         val viewNy = offset.y / size.height.coerceAtLeast(1)
-                        val aspect = if (settings.aspect == CaptureAspect.RATIO_16_9) 0.5625f else 0.75f
+                        val aspect = settings.aspect.viewAspect
                         val rect = com.lumicam.ui.components.computePreviewRect(
                             size.width.toFloat(), size.height.toFloat(), aspect
                         )
@@ -336,7 +336,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                 manualFocus = settings.afMode == AfMode.MF,
                 afArea = settings.afArea,
                 afPattern = settings.afPattern,
-                previewAspect = if (settings.aspect == CaptureAspect.RATIO_16_9) 0.5625f else 0.75f
+                previewAspect = settings.aspect.viewAspect
             )
             val scores = peakingScores
             if (peakEnabled && settings.afMode == AfMode.MF && scores != null && peakingCols > 0) {
@@ -344,7 +344,7 @@ fun PhotoScreen(onOpenGallery: () -> Unit, captureGrade: ColorGradeSettings? = n
                     scores = scores,
                     cols = peakingCols,
                     rows = peakingRows,
-                    previewAspect = if (settings.aspect == CaptureAspect.RATIO_16_9) 0.5625f else 0.75f
+                    previewAspect = settings.aspect.viewAspect
                 )
             }
         }

@@ -78,7 +78,23 @@ enum class CaptureAspect(val label: String, val legacyRatio: Int) {
     RATIO_16_9("16:9", androidx.camera.core.AspectRatio.RATIO_16_9),
 
     /** CameraX has no native 1:1 still aspect; capture 4:3 and center-crop. */
-    RATIO_1_1("1:1", androidx.camera.core.AspectRatio.RATIO_4_3)
+    RATIO_1_1("1:1", androidx.camera.core.AspectRatio.RATIO_4_3);
+
+    /** Visible preview/capture aspect (portrait height / width), used for ViewPort and tap mapping. */
+    val viewAspect: Float
+        get() = when (this) {
+            RATIO_4_3 -> 0.75f
+            RATIO_16_9 -> 0.5625f
+            RATIO_1_1 -> 1f
+        }
+
+    /** Portrait ViewPort ratio as (numerator, denominator) for CameraX ViewPort.Builder. */
+    val viewPortRatio: Pair<Int, Int>
+        get() = when (this) {
+            RATIO_4_3 -> 3 to 4
+            RATIO_16_9 -> 9 to 16
+            RATIO_1_1 -> 1 to 1
+        }
 }
 
 enum class PhotoResolution(val label: String, val maxWidth: Int?) {
